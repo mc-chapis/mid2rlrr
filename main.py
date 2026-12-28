@@ -3,11 +3,12 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
-from tkinter import filedialog, font, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageOps, ImageTk
 
 from audio_tab import AudioTab
+from chart_preview.tab import ChartPreviewTab
 from drumkit_tab import DrumkitTab
 from midi_export import save_midi
 from midi_tab import MidiTab
@@ -213,6 +214,7 @@ class Mid2RlrrApp(tk.Tk):
         self._load_project(Path(path), chart)
 
     def _load_project(self, path, chart):
+        self.chart_preview_tab.reset()
         data = chart or {}
         folder = path.parent if path else None
         self.metadata_tab.load_settings(data.get("recordingMetadata", {}), folder)
@@ -236,12 +238,7 @@ class Mid2RlrrApp(tk.Tk):
         self.drumkit_tab = DrumkitTab(self.notebook)
         self.midi_tab = MidiTab(self.notebook)
         self.midi_tab.midi_path_var.trace_add("write", self._update_export_midi)
-        self.chart_preview_tab = ttk.Frame(self.notebook)
-        self._preview_font = font.nametofont("TkDefaultFont", root=self).copy()
-        self._preview_font.configure(slant="italic")
-        ttk.Label(
-            self.chart_preview_tab, text="Soon...", font=self._preview_font, foreground="gray50"
-        ).pack(expand=True)
+        self.chart_preview_tab = ChartPreviewTab(self.notebook, self._preview_source)
 
         self.notebook.add(self.metadata_tab, text="Metadata")
         self.notebook.add(self.audio_tab, text="Audio")
@@ -249,6 +246,15 @@ class Mid2RlrrApp(tk.Tk):
         self.notebook.add(self.midi_tab, text="MIDI")
         self.notebook.add(self.chart_preview_tab, text="Chart Preview")
         self.notebook.enable_traversal()
+
+    def _preview_source(self):
+        if self.opened_chart is None and self.midi_tab.midi_file is None:
+            raise ValueError("Open a .rlrr chart or load a drumkit and MIDI track to preview.")
+        audio = self.audio_tab
+        chart, _ = build_chart(
+            self.metadata_tab, audio, self.drumkit_tab, self.midi_tab, self.opened_chart
+        )
+        return chart, audio.song_tracks.paths + audio.drum_tracks.paths
 
     def _build_footer(self):
         footer = ttk.Frame(self)

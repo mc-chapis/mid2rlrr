@@ -1,0 +1,123 @@
+import json
+import shutil
+import struct
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+
+from chart_preview.audio import RATE, _decoder
+from chart_preview.highway import Highway, LOOKAHEAD
+from chart_preview.notes import style
+from chart_preview.timeline import Timeline
+from rlrr_import import load_chart, load_instruments
+
+
+KIT = [
+    {"name": "BP_China15_C_1", "class": "BP_China15_C"},
+    {"name": "BP_Kick_C_0", "class": "BP_Kick_C"},
+    {"name": "BP_Snare_C_0", "class": "BP_Snare_C"},
+    {"name": "BP_China15_C_0", "class": "BP_China15_C"},
+]
+
+
+def chart():
+    return {
+        "recordingMetadata": {"title": "Text, ] and quoted \"words\""},
+        "instruments": KIT,
+        "highwaySettings": {"ghostNoteThreshold": 30, "accentNoteThreshold": 110},
+        "events": [
+            {"name": piece["name"], "time": time, "vel": velocity}
+            for time, velocity in ((1, 20), (1.5, 100), (2, 127))
+            for piece in KIT
+        ],
+    }
+
+
+class TimelineTests(unittest.TestCase):
+    def test_duplicate_pieces_ghost_regular_accent_and_kick(self):
+        data = chart()
+        line = Timeline(data)
+        self.assertEqual(line.lanes, ["BP_China15_C", "BP_Snare_C", "BP_China15_C"])
+        for i in range(3):
+            hits = line.hits[i * 4:i * 4 + 4]
+            self.assertEqual([hit.lane for hit in hits], [0, None, 1, 2])
+            self.assertEqual([hit.strength for hit in hits], [i - 1, 0, i - 1, i - 1])
+        data["highwaySettings"].update(ghostNotes=False, accentNotes=False)
+        self.assertTrue(all(hit.strength == 0 for hit in Timeline(data).hits))
+
+    def test_grid_follows_tempo_changes_and_keeps_beat_phase(self):
+        data = chart()
+        data["bpmEvents"] = [{"time": .375, "bpm": 60}, {"time": 1.125, "bpm": 120}]
+        self.assertEqual(list(Timeline(data).grid(0, 1.5)), [
+            (0, True), (.25, False), (.625, True), (1.125, False), (1.375, True)
+        ])
+        data["events"] += data.pop("bpmEvents")
+        self.assertEqual(list(Timeline(data).grid(.9, 1.3)), [(1.125, False)])
+
+    def test_trailing_comma_in_chart_preserves_quoted_text(self):
+        data = chart()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "song.rlrr"
+            path.write_text(json.dumps(data).replace("}]}", "},]}"), encoding="utf-8")
+            loaded = load_chart(path)
+            self.assertEqual(loaded["events"], data["events"])
+            self.assertEqual(loaded["recordingMetadata"], data["recordingMetadata"])
+            self.assertEqual(len(load_instruments(path)), 4)
+
+
+class RenderTests(unittest.TestCase):
+    def test_shapes_and_projection(self):
+        self.assertTrue(style("BP_HiHat_C")[0])
+        self.assertTrue(style("BP_Crash13_C")[0])
+        self.assertFalse(style("BP_Gong_C")[0])
+        self.assertFalse(style("BP_GiantBass_C")[0])
+        highway = Highway(Timeline(chart()), 640, 320)
+        self.assertAlmostEqual(highway.project(LOOKAHEAD)[0], 0)
+        self.assertAlmostEqual(highway.project(0)[0], highway.strike)
+        self.assertLess(highway.project(.5)[1], highway.project(0)[1])
+        self.assertLess(highway.project(1)[0], highway.project(.5)[0])
+
+    def test_notes_disappear_at_strike_and_seek_is_repeatable(self):
+        data = chart()
+        road = Highway(Timeline(data), 800, 400)
+        data["events"] = []
+        empty = Highway(Timeline(data), 800, 400)
+        frame = road.frame(1.9)
+        self.assertNotEqual(frame.tobytes(), empty.frame(1.9).tobytes())
+        self.assertEqual(road.frame(2).tobytes(), empty.frame(2).tobytes())
+        self.assertEqual(road.frame(1.9).tobytes(), frame.tobytes())
+
+    def test_kick_covers_all_lanes_and_ignores_velocity(self):
+        data = chart()
+        frames = []
+        for velocity in (20, 100, 127):
+            data["events"] = [{"time": 1, "vel": velocity, "name": "BP_Kick_C_0"}]
+            road = Highway(Timeline(data), 800, 400)
+            frame = road.frame(.5)
+            y, unit = road.project(.5)
+            for x in (-1.4, 0, 1.4):
+                r, g, b = frame.getpixel((round(road.center + unit * x), round(y)))
+                self.assertGreater(b, g)
+                self.assertGreater(b, r)
+            frames.append(frame.tobytes())
+        self.assertEqual(frames[0], frames[1])
+        self.assertEqual(frames[1], frames[2])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")
+class PreviewAudioTests(unittest.TestCase):
+    def test_seek_and_count_in_align_both_tracks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / "song.wav", Path(tmp) / "drums.wav"]
+            for path, channels in zip(paths, ((1000, 0), (0, 2000))):
+                with wave.open(str(path), "wb") as wav:
+                    wav.setparams((2, 2, RATE, 0, "NONE", "NONE"))
+                    wav.writeframes(bytes(RATE * 4) + struct.pack("<hh", *channels) * RATE)
+            for start in (-.5, .25):
+                with _decoder(paths, start) as decoder:
+                    samples, _ = decoder.communicate(timeout=10)
+                    self.assertEqual(decoder.returncode, 0)
+                offset = int((1 - start) * RATE) * 4
+                self.assertFalse(any(samples[:offset]))
+                self.assertEqual(struct.unpack_from("<hh", samples, offset), (500, 1000))

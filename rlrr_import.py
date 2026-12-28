@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from collections import Counter
 from pathlib import Path, PureWindowsPath
 
@@ -40,12 +41,22 @@ def asset_path(folder, filename):
     return str(folder / PureWindowsPath(filename).name) if filename else ""
 
 
+def _read_rlrr(path):
+    text = Path(path).read_text(encoding="utf-8-sig")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        # Some charts accepted by Paradiddle have trailing commas. Skip quoted strings.
+        cleaned = re.sub(r'"(?:[^"\\]|\\.)*"|,(?=\s*[\]}])',
+                         lambda m: "" if m[0] == "," else m[0], text)
+        return json.loads(cleaned)
+
+
 def load_chart(path):
     path = Path(path)
     if path.suffix.lower() != ".rlrr":
         raise ValueError("Choose a .rlrr chart.")
-    with path.open(encoding="utf-8-sig") as source:
-        chart = json.load(source)
+    chart = _read_rlrr(path)
     if not isinstance(chart, dict) or not isinstance(chart.get("recordingMetadata"), dict):
         raise ValueError("Choose a Paradiddle song chart.")
     metadata = chart["recordingMetadata"]
@@ -83,9 +94,7 @@ def _is_number(value):
 
 
 def load_instruments(path):
-    with open(path, encoding="utf-8-sig") as source:
-        data = json.load(source)
-    return _prepare_instruments(data, preserve_ids=False)
+    return _prepare_instruments(_read_rlrr(path), preserve_ids=False)
 
 
 def _prepare_instruments(data, *, preserve_ids):
