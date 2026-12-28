@@ -1,0 +1,234 @@
+import json
+import shutil
+import tempfile
+import time
+import unittest
+import wave
+from pathlib import Path
+from tkinter import filedialog, messagebox
+from unittest.mock import patch
+
+import mido
+from PIL import Image
+
+from main import Mid2RlrrApp
+from rlrr_export import APP_TITLE
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+REFERENCE = PROJECT_ROOT / "The Sin and the Sentence_Expert.rlrr"
+MIDI = PROJECT_ROOT / "midi_export.mid"
+
+
+@unittest.skipUnless(REFERENCE.exists() and MIDI.exists(), "Example files unavailable")
+class EditTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "Example_Hard.rlrr"
+        self.original = json.loads(REFERENCE.read_text(encoding="utf-8"))
+        self.path.write_text(json.dumps(self.original), encoding="utf-8")
+        self.app = Mid2RlrrApp()
+        self.addCleanup(self.app.destroy)
+        self.app.withdraw()
+        self.errors = []
+        self.app.report_callback_exception = lambda *error: self.errors.append(error)
+        self.error = self._mock(messagebox, "showerror")
+        self.warning = self._mock(messagebox, "showwarning")
+        self.save_dialog = self._mock(filedialog, "asksaveasfilename")
+        self.open_dialog = self._mock(filedialog, "askopenfilename")
+        self.open_dialog.return_value = str(self.path)
+        self.app.file_menu.invoke("Open")
+        self.app.update()
+        self.assertFalse(self.errors, self.errors)
+        self.error.assert_not_called()
+
+    def _mock(self, obj, name):
+        patcher = patch.object(obj, name)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def _save(self, copy=None, *, folder=False):
+        if folder:
+            self._mock(filedialog, "askdirectory").return_value = str(copy.parent.parent)
+            self.app.export_folder_button.invoke()
+        elif copy:
+            self.save_dialog.return_value = str(copy)
+            self.app.export_rlrr_button.invoke()
+        else:
+            self.assertFalse(self.app.update_rlrr_button.instate(["disabled"]))
+            self.app.update_rlrr_button.invoke()
+        deadline = time.monotonic() + 10
+        while self.app.export_rlrr_button.instate(["disabled"]):
+            self.app.update()
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        self.assertFalse(self.errors, self.errors)
+        self.error.assert_not_called()
+        return json.loads((copy or self.path).read_text(encoding="utf-8"))
+
+    def test_update_metadata_without_local_assets(self):
+        app = self.app
+        self.assertEqual(app.metadata_tab.title_var.get(), "The Sin and the Sentence")
+        self.assertEqual(app.metadata_tab.album_art_path, str(self.path.parent / "album.png"))
+        self.assertEqual(app.midi_tab.difficulty_var.get(), "Hard")
+        self.assertEqual(app.audio_tab.song_tracks.listbox.get(0), "rg_trivium_tsats.ogg")
+        self.assertEqual(app.drumkit_tab.instruments, self.original["instruments"])
+        app.metadata_tab.description_text.insert("1.0", "New description")
+        saved = self._save()
+        self.assertEqual(saved["recordingMetadata"]["description"], "New description")
+        self.assertEqual(saved["recordingMetadata"]["length"], self.original["recordingMetadata"]["length"])
+        for key in ("audioFileData", "instruments", "events", "bpmEvents", "highwaySettings"):
+            self.assertEqual(saved[key], self.original[key])
+        self.save_dialog.assert_not_called()
+        self.warning.assert_not_called()
+        app.metadata_tab.title_var.set("New title")
+        self.assertEqual(self._save()["recordingMetadata"]["title"], "New title")
+        self.warning.assert_called_once_with(
+            "Update .rlrr",
+            "WARNING: The song title has been changed. After closing the program, please rename the "
+            "file and its parent folder accordingly, or use Export folder to generate a correctly named one.",
+            parent=app
+        )
+
+    def test_midi_replaces_notes_and_unload_reuses_saved_chart(self):
+        midi = self.app.midi_tab
+        self.open_dialog.return_value = str(MIDI)
+        midi.browse_midi_button.invoke()
+        copy = self._save(self.path.with_name("copy.rlrr"))
+        self.assertEqual(len(copy["events"]), 4276)
+        self.assertEqual(copy["bpmEvents"][0]["bpm"], 200)
+        midi.unload_midi_button.invoke()
+        saved = self._save()
+        self.assertEqual(saved["events"], self.original["events"])
+        self.assertEqual(saved["bpmEvents"], self.original["bpmEvents"])
+        midi.browse_midi_button.invoke()
+        self.assertEqual(self._save()["events"], copy["events"])
+        midi.unload_midi_button.invoke()
+        updated = self._save()
+        for key in ("events", "bpmEvents"):
+            self.assertEqual(updated[key], copy[key])
+
+    def test_export_midi_menu_and_round_trip(self):
+        menu = self.app.file_menu
+        midi = self.app.midi_tab
+        self.assertEqual(menu.entrycget("Export MIDI", "state"), "normal")
+        self.save_dialog.return_value = ""
+        menu.invoke("Export MIDI")
+        self.assertEqual(self.save_dialog.call_args.kwargs["initialfile"], "Example_Hard.mid")
+        self.open_dialog.return_value = str(MIDI)
+        midi.browse_midi_button.invoke()
+        self.assertEqual(menu.entrycget("Export MIDI", "state"), "disabled")
+        chart = self.path.with_name(REFERENCE.name)
+        self._save(chart)
+        midi.unload_midi_button.invoke()
+        self.assertEqual(menu.entrycget("Export MIDI", "state"), "normal")
+        self.app.file_menu.invoke("New")
+        self.assertEqual(menu.entrycget("Export MIDI", "state"), "disabled")
+
+        self.open_dialog.return_value = str(chart)
+        menu.invoke("Open")
+        self.app.update()
+        output = chart.with_name(MIDI.name)
+        self.save_dialog.return_value = str(output)
+        menu.invoke("Export MIDI")
+        self.assertFalse(self.errors, self.errors)
+        self.error.assert_not_called()
+        original = mido.MidiFile(MIDI)
+        recovered = mido.MidiFile(output)
+        self.assertEqual(recovered.type, original.type)
+        self.assertEqual(recovered.ticks_per_beat, 960)
+        self.assertEqual(recovered.ticks_per_beat, 2 * original.ticks_per_beat)
+        self.assertEqual(len(recovered.tracks), len(original.tracks))
+        for source, result in zip(original.tracks, recovered.tracks):
+            self.assertEqual(list(result), [msg.copy(time=2 * msg.time) for msg in source])
+            for msg in result:
+                if msg.type in ("note_on", "note_off"):
+                    self.assertEqual(msg.channel, 9)
+        self.assertAlmostEqual(recovered.length, original.length)
+
+    def test_bad_open_and_new(self):
+        app = self.app
+        invalid = self.path.with_name("drumkit.rlrr")
+        invalid.write_text('{"instruments": []}', encoding="utf-8")
+        self.open_dialog.return_value = str(invalid)
+        app.file_menu.invoke("Open")
+        self.error.assert_called_once()
+        self.assertEqual(app.chart_path, self.path)
+        self.assertEqual(app.metadata_tab.title_var.get(), "The Sin and the Sentence")
+        self.open_dialog.return_value = str(MIDI)
+        app.midi_tab.browse_midi_button.invoke()
+        app.notebook.select(app.drumkit_tab)
+        app.file_menu.invoke("New")
+        app.update()
+        self.assertFalse(self.errors, self.errors)
+        self.assertIsNone(app.chart_path)
+        self.assertIsNone(app.opened_chart)
+        self.assertIsNone(app.midi_tab.midi_file)
+        self.assertTrue(app.update_rlrr_button.instate(["disabled"]))
+        self.assertTrue(app.midi_tab.unload_midi_button.instate(["disabled"]))
+        self.assertEqual(app.title(), APP_TITLE)
+        self.assertEqual(app.notebook.select(), str(app.metadata_tab))
+        self.assertEqual(app.metadata_tab.title_var.get(), "")
+        self.assertIsNone(app.metadata_tab.album_art_path)
+        self.assertEqual(app.audio_tab.song_tracks.paths, [])
+        self.assertEqual(app.drumkit_tab.instruments, [])
+        self.assertEqual(app.midi_tab.difficulty_var.get(), "Expert")
+
+    def test_open_another_chart_resets_previous_inputs(self):
+        app = self.app
+        folder = self.path.parent
+        other = folder / "Other_Easy.rlrr"
+        Image.new("RGB", (20, 20)).save(folder / "cover.png")
+        for name in ("mix.wav", "drums.wav", "sample.wav"):
+            with wave.open(str(folder / name), "wb") as output:
+                output.setparams((1, 2, 8000, 0, "NONE", "NONE"))
+                output.writeframes(b"\x00\x00" * 8000)
+        chart = self.original
+        chart["recordingMetadata"].update(
+            title="Other", coverImagePath="cover.png", genres=["Metal", "Rock"], length=1,
+            description="Two\nlines"
+        )
+        chart["audioFileData"].update(
+            songTracks=["mix.wav"], drumTracks=["drums.wav"], songPreview="sample.wav"
+        )
+        chart["highwaySettings"].update(ghostNotes=False, accentNoteThreshold=115)
+        other.write_text(json.dumps(chart), encoding="utf-8")
+        self.open_dialog.return_value = str(MIDI)
+        app.midi_tab.browse_midi_button.invoke()
+        app.audio_tab.preview_timestamp_var.set("12")
+        self.open_dialog.return_value = str(other)
+        app.file_menu.invoke("Open")
+        app.update()
+        self.assertEqual(app.chart_path, other)
+        self.assertIsNone(app.midi_tab.midi_file)
+        self.assertEqual(app.midi_tab.difficulty_var.get(), "Easy")
+        self.assertIsNotNone(app.metadata_tab._album_art_preview)
+        self.assertEqual(app.audio_tab.song_tracks.paths, [str(folder / "mix.wav")])
+        self.assertEqual(app.audio_tab.drum_tracks.paths, [str(folder / "drums.wav")])
+        self.assertEqual(app.audio_tab.preview_mode_var.get(), "file")
+        self.assertEqual(app.audio_tab.preview_file_var.get(), str(folder / "sample.wav"))
+        self.assertEqual(app.audio_tab.preview_timestamp_var.get(), "")
+        self.path = other
+        saved = self._save()
+        for key in ("recordingMetadata", "audioFileData", "highwaySettings"):
+            self.assertEqual(saved[key], chart[key])
+        if shutil.which("ffprobe"):
+            package = folder / "Other"
+            exported = self._save(package / "Other_Easy.rlrr", folder=True)
+            self.assertEqual(exported["events"], chart["events"])
+            self.assertEqual(exported["bpmEvents"], chart["bpmEvents"])
+            for name in ("mix.wav", "drums.wav", "sample.wav", "cover.png"):
+                self.assertEqual((folder / name).read_bytes(), (package / name).read_bytes())
+            self.assertEqual(app.chart_path, other)
+        app.file_menu.invoke("New")
+        self.assertEqual(app.audio_tab.preview_mode_var.get(), "none")
+        self.assertEqual(app.audio_tab.preview_file_var.get(), "")
+        self.assertEqual(app.audio_tab.drum_tracks.paths, [])
+        self.assertIsNone(app.metadata_tab._album_art_preview)
+        self.assertTrue(app.midi_tab.ghost_notes_enabled_var.get())
+        self.assertEqual(app.midi_tab.accent_note_velocity_var.get(), "126")
+
+
+if __name__ == "__main__":
+    unittest.main()
