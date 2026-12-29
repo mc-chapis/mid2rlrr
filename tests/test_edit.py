@@ -11,8 +11,7 @@ from unittest.mock import patch
 import mido
 from PIL import Image
 
-from main import Mid2RlrrApp
-from rlrr_export import APP_TITLE
+from main import APP_TITLE, Mid2RlrrApp
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +75,7 @@ class EditTests(unittest.TestCase):
         self.assertEqual(app.drumkit_tab.instruments, self.original["instruments"])
         app.metadata_tab.description_text.insert("1.0", "New description")
         saved = self._save()
+        self.assertEqual(saved["authoringTool"], APP_TITLE)
         self.assertEqual(saved["recordingMetadata"]["description"], "New description")
         self.assertEqual(saved["recordingMetadata"]["length"], self.original["recordingMetadata"]["length"])
         for key in ("audioFileData", "instruments", "events", "bpmEvents", "highwaySettings"):

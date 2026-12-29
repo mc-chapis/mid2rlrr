@@ -13,12 +13,13 @@ from drumkit_tab import DrumkitTab
 from midi_export import save_midi
 from midi_tab import MidiTab
 from rlrr_export import (
-    APP_TITLE, PREVIEW_NAME, build_chart, check_new_folder, parse_timestamp, save_chart,
+    PREVIEW_NAME, build_chart, check_new_folder, parse_timestamp, save_chart,
     save_folder, song_folder_name, suggested_filename
 )
 from rlrr_import import asset_path, load_chart
 
 
+APP_TITLE = "mid2rlrr 0.1"
 ALBUM_ART_BUTTON_SIZE = 112
 ALBUM_ART_PREVIEW_SIZE = ALBUM_ART_BUTTON_SIZE - 12
 TITLE_WARNING = (
@@ -168,6 +169,11 @@ class Mid2RlrrApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_TITLE)
+        with Image.open(Path(__file__).parent / "assets" / "icon.png") as icon:
+            self.iconphoto(True, *(
+                ImageTk.PhotoImage(icon.resize((size, size), Image.Resampling.LANCZOS), master=self)
+                for size in (256, 64, 48, 32, 16)
+            ))
         self.chart_path = None
         self.opened_chart = None
         self._saved_tracks = []
@@ -247,13 +253,17 @@ class Mid2RlrrApp(tk.Tk):
         self.notebook.add(self.chart_preview_tab, text="Chart Preview")
         self.notebook.enable_traversal()
 
+    def _build_chart(self):
+        return build_chart(
+            self.metadata_tab, self.audio_tab, self.drumkit_tab, self.midi_tab,
+            self.opened_chart, authoring_tool=APP_TITLE
+        )
+
     def _preview_source(self):
         if self.opened_chart is None and self.midi_tab.midi_file is None:
             raise ValueError("Open a .rlrr chart or load a drumkit and MIDI track to preview.")
         audio = self.audio_tab
-        chart, _ = build_chart(
-            self.metadata_tab, audio, self.drumkit_tab, self.midi_tab, self.opened_chart
-        )
+        chart, _ = self._build_chart()
         return chart, audio.song_tracks.paths + audio.drum_tracks.paths
 
     def _build_footer(self):
@@ -332,9 +342,7 @@ class Mid2RlrrApp(tk.Tk):
         paths = audio.song_tracks.paths + audio.drum_tracks.paths
         mode = audio.preview_mode_var.get()
         try:
-            chart, warnings = build_chart(
-                self.metadata_tab, audio, self.drumkit_tab, self.midi_tab, self.opened_chart
-            )
+            chart, warnings = self._build_chart()
             title = chart["recordingMetadata"]["title"]
             filename = suggested_filename(title, self.midi_tab.difficulty_var.get())
             save = save_chart

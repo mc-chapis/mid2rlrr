@@ -12,6 +12,7 @@ venv/
 htmlcov/
 build/
 dist/
+/bin/
 *.egg-info/
 
 # Local charts, MIDI files, audio tracks and previews
@@ -22,6 +23,7 @@ dist/
 *.mp3
 *.wav
 *.png
+!/assets/icon.png
 *.jpg
 *.jpeg
 

@@ -10,7 +10,6 @@ from pathlib import Path, PureWindowsPath
 import mido
 
 
-APP_TITLE = "mid2rlrr 0.1"
 PREVIEW_NAME = "preview.ogg"
 INSTRUMENT_FIELDS = (
     "name", "class", "overrideData", "location", "rotation", "scale",
@@ -235,7 +234,7 @@ def convert_midi(midi_file, track_index, instruments):
     return events, bpm_events, warnings
 
 
-def build_chart(metadata, audio, drumkit, midi, existing=None):
+def build_chart(metadata, audio, drumkit, midi, existing=None, *, authoring_tool):
     source = existing or {}
     original_metadata = source.get("recordingMetadata", {})
     original_audio = source.get("audioFileData", {})
@@ -264,7 +263,7 @@ def build_chart(metadata, audio, drumkit, midi, existing=None):
     chart = {
         **{key: value for key, value in source.items() if key not in ("editorData", "bookmarks")},
         "version": 0.9,
-        "authoringTool": APP_TITLE,
+        "authoringTool": authoring_tool,
         "recordingMetadata": {
             **original_metadata,
             "title": metadata.title_var.get(),
