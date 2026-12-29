@@ -130,8 +130,30 @@ class PreviewWidgetTests(unittest.TestCase):
                 self.root.mainloop()
             self.assertIsNone(tab._gl)
             self.assertIsNotNone(tab._photo)
+            self.assertIsNone(tab._fps_label)
             tab._seek(1.5)
             self.assertEqual(tab.position, 1.5)
+
+    def test_fps_counts_rendered_frames_and_resets_on_pause(self):
+        tab = ChartPreviewTab(self.root, lambda: (chart(), []), show_fps=True)
+        tab.pack(expand=True, fill="both")
+        self.root.update()
+        if tab._resize_timer:
+            tab.after_cancel(tab._resize_timer)
+            tab._layout()
+        self.root.update()
+        label = tab._fps_label
+        self.assertTrue(label.winfo_ismapped())
+        self.assertEqual(tab.canvas.winfo_children()[-1], label)
+        self.assertEqual(label.cget("text"), "0 FPS")
+        with patch("chart_preview.tab.perf_counter", return_value=10.0) as clock:
+            tab._start()  # Draws the first frame.
+            tab._draw()
+            clock.return_value = 10.5
+            tab._draw()
+            self.assertEqual(label.cget("text"), "6 FPS")
+            tab._pause()
+            self.assertEqual(label.cget("text"), "0 FPS")
 
     def test_gl_matches_software_through_seek_resize_and_kit_change(self):
         try:

@@ -1,3 +1,4 @@
+import sys
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -166,7 +167,7 @@ class MetadataTab(ttk.Frame):
 
 
 class Mid2RlrrApp(tk.Tk):
-    def __init__(self):
+    def __init__(self, *, show_fps=False):
         super().__init__()
         self.title(APP_TITLE)
         with Image.open(Path(__file__).parent / "assets" / "icon.png") as icon:
@@ -184,7 +185,7 @@ class Mid2RlrrApp(tk.Tk):
         self.rowconfigure(0, weight=1)
 
         self._build_menu()
-        self._build_tabs()
+        self._build_tabs(show_fps)
         self._build_footer()
         self.update_idletasks()
         self.minsize(max(500, self.winfo_reqwidth()), max(300, self.winfo_reqheight()))
@@ -240,7 +241,7 @@ class Mid2RlrrApp(tk.Tk):
         self.update_rlrr_button.state(["!disabled" if path else "disabled"])
         self._update_export_midi()
 
-    def _build_tabs(self):
+    def _build_tabs(self, show_fps):
         self.notebook = ttk.Notebook(self)
         self.notebook.grid(row=0, column=0, sticky="nsew", padx=12, pady=(12, 8))
 
@@ -249,7 +250,7 @@ class Mid2RlrrApp(tk.Tk):
         self.drumkit_tab = DrumkitTab(self.notebook)
         self.midi_tab = MidiTab(self.notebook, self.drumkit_tab)
         self.midi_tab.midi_path_var.trace_add("write", self._update_export_midi)
-        self.chart_preview_tab = ChartPreviewTab(self.notebook, self._preview_source)
+        self.chart_preview_tab = ChartPreviewTab(self.notebook, self._preview_source, show_fps=show_fps)
 
         self.notebook.add(self.metadata_tab, text="Metadata")
         self.notebook.add(self.audio_tab, text="Audio")
@@ -438,4 +439,4 @@ class Mid2RlrrApp(tk.Tk):
 
 
 if __name__ == "__main__":
-    Mid2RlrrApp().mainloop()
+    Mid2RlrrApp(show_fps="--fps" in sys.argv[1:]).mainloop()

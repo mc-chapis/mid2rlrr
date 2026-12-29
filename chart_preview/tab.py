@@ -19,7 +19,7 @@ def _timestamp(seconds):
 
 
 class ChartPreviewTab(ttk.Frame):
-    def __init__(self, parent, source):
+    def __init__(self, parent, source, *, show_fps=False):
         super().__init__(parent)
         self.source = source
         self.timeline = self.road = self.player = None
@@ -37,6 +37,14 @@ class ChartPreviewTab(ttk.Frame):
         self.canvas.pack(fill="both", expand=True)
         self.screen = self.canvas.create_image(0, 0)
         self.message = self.canvas.create_text(0, 0, fill="#d7d4df", justify="center")
+        self._fps_label = None
+        if show_fps:
+            self._fps_label = tk.Label(
+                self.canvas, text="0 FPS", fg="#00ff00", bg=BACKGROUND, font="TkFixedFont"
+            )
+            self._fps_label.place(x=6, y=4)
+            self._fps_label.bind("<Button-1>", self._toggle)
+
         controls = ttk.Frame(self, padding=(5, 4))
         controls.pack(fill="x")
         self.play = ttk.Button(controls, text="Play", width=7, command=self._toggle)
@@ -124,6 +132,8 @@ class ChartPreviewTab(ttk.Frame):
                         from .opengl import GLHighway
                         self._gl = GLHighway(self.canvas, self._fallback)
                         self._gl.bind("<Button-1>", self._toggle)
+                        if self._fps_label is not None:
+                            self._fps_label.lift()
                     self._gl.road = self.road
                     self._gl.place(relwidth=1, relheight=1)
                 except Exception as error:
@@ -144,16 +154,28 @@ class ChartPreviewTab(ttk.Frame):
         self.cursor.set(self.position)
         elapsed = ("-" if self.position < 0 else "") + _timestamp(self.position)
         self.clock.configure(text=f"{elapsed} / {_timestamp(self.timeline.duration)}")
-        if self.road and self._gl:
+        if not self.road:
+            return
+        if self._gl:
             self._gl.position = self.position
-            self._gl.render()
-        elif self.road:
+            if not self._gl.render():
+                return
+        else:
             frame = self.road.frame(self.position)
             if self._photo is None:
                 self._photo = ImageTk.PhotoImage(frame, master=self.canvas)
                 self.canvas.itemconfigure(self.screen, image=self._photo)
             else:
                 self._photo.paste(frame)
+
+        if self._fps_label is not None and self.player:
+            self._fps_frames += 1
+            now = perf_counter()
+            elapsed = now - self._fps_start
+            if elapsed >= 0.5:
+                self._fps_label.configure(text=f"{self._fps_frames / elapsed:.0f} FPS")
+                self._fps_start = now
+                self._fps_frames = 0
 
     def _toggle(self, _event=None):
         if not self.timeline:
@@ -168,6 +190,9 @@ class ChartPreviewTab(ttk.Frame):
         if self.position >= self.timeline.duration:
             self.position = self.minimum
         self.player = Playback([] if self.muted.get() else self.paths, self.position)
+        if self._fps_label is not None:
+            self._fps_start = perf_counter()
+            self._fps_frames = 0
         self.play.configure(text="Pause")
         self._tick()
 
@@ -196,6 +221,8 @@ class ChartPreviewTab(ttk.Frame):
             self.player = None
             if self.play.winfo_exists():
                 self.play.configure(text="Play")
+            if self._fps_label is not None and self._fps_label.winfo_exists():
+                self._fps_label.configure(text="0 FPS")
 
     def _mute(self):
         if self.player:
