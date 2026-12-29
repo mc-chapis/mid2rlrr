@@ -15,6 +15,12 @@ dist/
 /bin/
 *.egg-info/
 
+# FFmpeg distribution files, including any copies outside build/ and bin/
+ffmpeg.exe
+ffprobe.exe
+ffplay.exe
+ffmpeg-*-essentials_build.7z
+
 # Local charts, MIDI files, audio tracks and previews
 *.mid
 *.midi
