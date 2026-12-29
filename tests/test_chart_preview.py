@@ -2,13 +2,18 @@ import json
 import shutil
 import struct
 import tempfile
+import tkinter as tk
 import unittest
 import wave
 from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image, ImageChops, ImageStat
 
 from chart_preview.audio import RATE, _decoder
 from chart_preview.highway import Highway, LOOKAHEAD
 from chart_preview.notes import style
+from chart_preview.tab import ChartPreviewTab
 from chart_preview.timeline import Timeline
 from rlrr_import import load_chart, load_instruments
 
@@ -103,6 +108,73 @@ class RenderTests(unittest.TestCase):
             frames.append(frame.tobytes())
         self.assertEqual(frames[0], frames[1])
         self.assertEqual(frames[1], frames[2])
+
+
+class PreviewWidgetTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        self.addCleanup(self.root.destroy)
+        self.root.attributes("-alpha", 0)
+        self.root.geometry("640x360")
+
+    def test_software_preview_without_opengl(self):
+        with patch.dict("sys.modules", {"chart_preview.opengl": None}):
+            tab = ChartPreviewTab(self.root, lambda: (chart(), []))
+            tab.pack(expand=True, fill="both")
+            with self.assertLogs("chart_preview.tab", level="WARNING"):
+                self.root.update()
+                self.root.after(100, self.root.quit)
+                self.root.mainloop()
+            self.assertIsNone(tab._gl)
+            self.assertIsNotNone(tab._photo)
+            tab._seek(1.5)
+            self.assertEqual(tab.position, 1.5)
+
+    def test_gl_matches_software_through_seek_resize_and_kit_change(self):
+        try:
+            from chart_preview.opengl import GLHighway, GL
+        except (ImportError, OSError) as error:
+            self.skipTest(str(error))
+        errors = []
+        view = GLHighway(self.root, errors.append)
+        view.pack(expand=True, fill="both")
+        self.root.update()
+        if view.contextError:
+            self.skipTest(str(view.contextError))
+        self.assertTrue(view.makeCurrent())
+        GL.glPixelStorei(GL.GL_PACK_ALIGNMENT, 1)
+
+        def compare(position):
+            # Read back the unswapped buffer only here, never during playback.
+            view.position = position
+            view.redraw()
+            w, h = view.road.size
+            x = (view.winfo_width() - w) // 2
+            y = (view.winfo_height() - h) // 2
+            pixels = GL.glReadPixels(x, y, w, h, GL.GL_RGB, GL.GL_UNSIGNED_BYTE)
+            actual = Image.frombytes("RGB", (w, h), pixels).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+            diff = ImageChops.difference(actual, view.road.frame(position))
+            # Allow subpixel positioning and different hardware texture filters.
+            self.assertLess(max(ImageStat.Stat(diff).mean), 2)
+            return pixels
+
+        data = chart()
+        view.road = Highway(Timeline(data), 640, 360)
+        original = compare(.8)
+        compare(2)
+        self.assertEqual(compare(.8), original)
+        self.root.geometry("512x280")
+        self.root.update()
+        view.road = Highway(Timeline(data), 512, 280)
+        compare(1.4)
+        data["instruments"] = [KIT[1]]
+        data["events"] = [data["events"][1]]
+        view.road = Highway(Timeline(data), 512, 280)
+        compare(.5)
+        self.assertFalse(errors)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")

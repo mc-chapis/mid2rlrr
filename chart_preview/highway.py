@@ -1,4 +1,4 @@
-"""Perspective highway renderer. Frames are RGB Pillow images, independent of Tk and audio."""
+"""Shared highway layout, draw order and software rendering fallback."""
 
 from math import ceil, floor
 
@@ -80,33 +80,29 @@ class Highway:
         top, bottom = round(self.strike - .19 * self.unit), ceil(self.strike + .19 * self.unit)
         return road, (road.crop((0, top, w, bottom)), top)
 
-    def _bar(self, draw, y, unit, thickness, color):
-        half = self.count * unit / 2
-        for row in range(floor(y - thickness / 2), ceil(y + thickness / 2)):
-            coverage = min(row + 1, y + thickness / 2) - max(row, y - thickness / 2)
-            draw.line((self.center - half, row, self.center + half, row),
-                      (*color, round(255 * coverage)))
-
     def frame(self, now):
-        image = self.base.copy()
-        draw = ImageDraw.Draw(image, "RGBA")
+        painter = _PillowFrame(self)
+        self.paint(now, painter)
+        return painter.image
+
+    def paint(self, now, painter):
+        """Project in floating point so the GPU can move notes by subpixel amounts."""
         end = now + LOOKAHEAD
         for instant, quarter in self.timeline.grid(now - .14, end):
             y, unit = self.project(instant - now)
             thickness = unit * unit / self.unit
             if quarter:
-                self._bar(draw, y, unit, max(1, thickness * .041), (117, 117, 117))
+                painter.bar(y, unit * self.count, max(1, thickness * .041), (117, 117, 117))
             else:
-                self._bar(draw, y, unit, max(.6, thickness * .022), (84, 84, 84))
-        strip, top = self.targets
-        image.paste(strip, (0, top))
+                painter.bar(y, unit * self.count, max(.6, thickness * .022), (84, 84, 84))
+        painter.strike_strip()
         hits = self.timeline.visible(now, end)
         for hit in reversed(hits):
             if hit.lane is None:
                 y, unit = self.project(hit.time - now)
                 depth = unit * unit / self.unit
-                self._bar(draw, y, unit, .235 * depth, (17, 23, 42))
-                self._bar(draw, y, unit, .16 * depth, (62, 83, 139))
+                painter.bar(y, unit * self.count, .235 * depth, (17, 23, 42))
+                painter.bar(y, unit * self.count, .16 * depth, (62, 83, 139))
         for hit in reversed(hits):
             if hit.lane is None:
                 continue
@@ -115,9 +111,29 @@ class Highway:
             x = self.center + offset * unit
             drum = self.timeline.lanes[hit.lane]
             cymbal, _ = style(drum)
-            width = round(unit * (.91 if cymbal else 1.04))
-            height = round(unit * unit / self.unit * (.68 if cymbal else .46))
-            shear = round(offset * self.slope * height)
-            note = sprite(drum, hit.strength, max(1, width), max(1, height), shear)
-            image.paste(note, (round(x - width / 2), round(y - height / 2)), note)
-        return image
+            width = unit * (.91 if cymbal else 1.04)
+            height = unit * unit / self.unit * (.68 if cymbal else .46)
+            painter.note(x, y, width, height, offset * self.slope, drum, hit.strength)
+
+
+class _PillowFrame:
+    def __init__(self, road):
+        self.road = road
+        self.image = road.base.copy()
+        self.draw = ImageDraw.Draw(self.image, "RGBA")
+
+    def bar(self, y, width, thickness, color):
+        center = self.road.center
+        for row in range(floor(y - thickness / 2), ceil(y + thickness / 2)):
+            coverage = min(row + 1, y + thickness / 2) - max(row, y - thickness / 2)
+            self.draw.line((center - width / 2, row, center + width / 2, row),
+                           (*color, round(255 * coverage)))
+
+    def strike_strip(self):
+        strip, top = self.road.targets
+        self.image.paste(strip, (0, top))
+
+    def note(self, x, y, width, height, slope, drum, strength):
+        width, height = round(width), round(height)
+        note = sprite(drum, strength, max(1, width), max(1, height), round(slope * height))
+        self.image.paste(note, (round(x - width / 2), round(y - height / 2)), note)

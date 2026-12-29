@@ -1,5 +1,6 @@
 """Tk adapter for the self-contained highway and playback clock."""
 
+import logging
 import tkinter as tk
 from pathlib import Path
 from time import perf_counter
@@ -24,6 +25,8 @@ class ChartPreviewTab(ttk.Frame):
         self.timeline = self.road = self.player = None
         self._timer = self._resize_timer = None
         self._photo = None
+        self._gl = None
+        self._gl_failed = False
         self._resume = False
         self.position = None
         self.paths = []
@@ -61,6 +64,9 @@ class ChartPreviewTab(ttk.Frame):
 
     def reset(self):
         self._pause()
+        if self._gl:
+            self._gl.destroy()
+            self._gl = None
         self.position = None
         self.muted.set(False)
         self.timeline = self.road = self._photo = None
@@ -91,6 +97,8 @@ class ChartPreviewTab(ttk.Frame):
                 self.position = first - .2 if first > LOOKAHEAD else self.minimum
             self.position = min(self.timeline.duration, max(self.minimum, self.position))
         else:
+            if self._gl:
+                self._gl.place_forget()
             self.canvas.itemconfigure(self.screen, image="")
             self.clock.configure(text="")
             self.cursor.set(0)
@@ -110,13 +118,36 @@ class ChartPreviewTab(ttk.Frame):
         if self.timeline and self.width > 1 and self.height > 1:
             self.road = Highway(self.timeline, self.width, self.height)
             self._photo = None
+            if not self._gl_failed:
+                try:
+                    if self._gl is None:
+                        from .opengl import GLHighway
+                        self._gl = GLHighway(self.canvas, self._fallback)
+                        self._gl.bind("<Button-1>", self._toggle)
+                    self._gl.road = self.road
+                    self._gl.place(relwidth=1, relheight=1)
+                except Exception as error:
+                    self._fallback(str(error))
+                    return
+            self._draw()
+
+    def _fallback(self, reason):
+        logging.getLogger(__name__).warning("Using software preview because OpenGL failed (%s)", reason)
+        self._gl_failed = True
+        if self._gl:
+            self._gl.destroy()
+            self._gl = None
+        if self.road:
             self._draw()
 
     def _draw(self):
         self.cursor.set(self.position)
         elapsed = ("-" if self.position < 0 else "") + _timestamp(self.position)
         self.clock.configure(text=f"{elapsed} / {_timestamp(self.timeline.duration)}")
-        if self.road:
+        if self.road and self._gl:
+            self._gl.position = self.position
+            self._gl.render()
+        elif self.road:
             frame = self.road.frame(self.position)
             if self._photo is None:
                 self._photo = ImageTk.PhotoImage(frame, master=self.canvas)
@@ -152,7 +183,8 @@ class ChartPreviewTab(ttk.Frame):
         if self.position >= self.timeline.duration:
             self._pause()
         else:
-            delay = max(1, round(1000 * (1 / 60 - (perf_counter() - begin))))
+            fps = 120 if self._gl else 60
+            delay = max(1, round(1000 * (1 / fps - (perf_counter() - begin))))
             self._timer = self.after(delay, self._tick)
 
     def _pause(self, _event=None):

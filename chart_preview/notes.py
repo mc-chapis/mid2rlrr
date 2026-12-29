@@ -77,7 +77,7 @@ def _surface(cymbal, strength):
 
 
 @lru_cache(maxsize=128)
-def _texture(drum_class, strength):
+def note_texture(drum_class, strength):
     cymbal, palette = style(drum_class)
     light, alpha = _surface(cymbal, strength)
     pad, face, rim = map(ImageColor.getrgb, palette)
@@ -100,7 +100,7 @@ def _texture(drum_class, strength):
 
 @lru_cache(maxsize=512)
 def sprite(drum_class, strength, width, height, shear):
-    texture = _texture(drum_class, strength)
+    texture = note_texture(drum_class, strength)
     if abs(shear) >= 1:
         # Follow the perspective of each lane while keeping the strike line horizontal.
         shift = shear * texture.width / width
