@@ -19,14 +19,11 @@ REFERENCE = PROJECT_ROOT / "The Sin and the Sentence_Expert.rlrr"
 MIDI = PROJECT_ROOT / "midi_export.mid"
 
 
-@unittest.skipUnless(REFERENCE.exists() and MIDI.exists(), "Example files unavailable")
-class EditTests(unittest.TestCase):
+class ChartWindowTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "Example_Hard.rlrr"
-        self.original = json.loads(REFERENCE.read_text(encoding="utf-8"))
-        self.path.write_text(json.dumps(self.original), encoding="utf-8")
         self.app = Mid2RlrrApp()
         self.addCleanup(self.app.destroy)
         self.app.withdraw()
@@ -36,11 +33,6 @@ class EditTests(unittest.TestCase):
         self.warning = self._mock(messagebox, "showwarning")
         self.save_dialog = self._mock(filedialog, "asksaveasfilename")
         self.open_dialog = self._mock(filedialog, "askopenfilename")
-        self.open_dialog.return_value = str(self.path)
-        self.app.file_menu.invoke("Open")
-        self.app.update()
-        self.assertFalse(self.errors, self.errors)
-        self.error.assert_not_called()
 
     def _mock(self, obj, name):
         patcher = patch.object(obj, name)
@@ -57,14 +49,93 @@ class EditTests(unittest.TestCase):
         else:
             self.assertFalse(self.app.update_rlrr_button.instate(["disabled"]))
             self.app.update_rlrr_button.invoke()
+        self._wait_for_export()
+        self.error.assert_not_called()
+        return json.loads((copy or self.path).read_text(encoding="utf-8"))
+
+    def _wait_for_export(self):
         deadline = time.monotonic() + 10
         while self.app.export_rlrr_button.instate(["disabled"]):
             self.app.update()
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.01)
         self.assertFalse(self.errors, self.errors)
+
+
+class FirstExportTests(ChartWindowTests):
+    def setUp(self):
+        super().setUp()
+        self.app.metadata_tab.title_var.set("Example")
+        kit = self.path.with_name("kit.rlrr")
+        kit.write_text('{"instruments":[{"class":"BP_Snare_C","midiNotes":[38]}]}', encoding="utf-8")
+        self.open_dialog.return_value = str(kit)
+        self.app.import_drumkit_button.invoke()
+        self.app.notebook.select(self.app.midi_tab)
+        self.app.midi_tab.difficulty_var.set("Hard")
+        self._import_midi(90)
+
+    def _import_midi(self, velocity):
+        path = self.path.with_suffix(".mid")
+        midi = mido.MidiFile()
+        midi.add_track().append(mido.Message("note_on", note=38, velocity=velocity, time=480))
+        midi.save(path)
+        self.open_dialog.return_value = str(path)
+        self.app.midi_tab.browse_midi_button.invoke()
+
+    def test_first_file_export_then_update_with_new_midi(self):
+        app = self.app
+        original_midi = app.midi_tab.midi_file
+        self.path = self.path.with_name("custom.rlrr")
+        saved = self._save(self.path)
+        self.assertEqual(app.chart_path, self.path)
+        self.assertEqual(app.opened_chart, saved)
+        self.assertEqual(app.title(), f"{APP_TITLE} - custom.rlrr")
+        self.assertEqual(app.notebook.select(), str(app.midi_tab))
+        self.assertIs(app.midi_tab.midi_file, original_midi)
+        self.assertEqual(app.file_menu.entrycget("Export MIDI", "state"), "disabled")
+        self._import_midi(120)
+        self.assertEqual(self._save()["events"][0]["vel"], 120)
+        self.save_dialog.assert_called_once()
+
+    def test_first_folder_export_then_update_without_midi(self):
+        app = self.app
+        self.path = self.path.parent / "Example" / self.path.name
+        saved = self._save(self.path, folder=True)
+        self.assertEqual(app.chart_path, self.path)
+        app.midi_tab.unload_midi_button.invoke()
+        self.assertEqual(app.file_menu.entrycget("Export MIDI", "state"), "normal")
+        app.metadata_tab.artist_var.set("Updated")
+        updated = self._save()
+        self.assertEqual(updated["recordingMetadata"]["artist"], "Updated")
+        for key in ("events", "bpmEvents"):
+            self.assertEqual(updated[key], saved[key])
+        self.save_dialog.assert_not_called()
+
+    def test_cancelled_or_failed_first_export_stays_new(self):
+        self.save_dialog.return_value = ""
+        self.app.export_rlrr_button.invoke()
+        self.assertIsNone(self.app.chart_path)
+        self.save_dialog.return_value = str(self.path)
+        with patch("main.save_chart", side_effect=OSError("Save failed")):
+            self.app.export_rlrr_button.invoke()
+            self._wait_for_export()
+        self.error.assert_called_once()
+        self.assertIsNone(self.app.chart_path)
+        self.assertIsNone(self.app.opened_chart)
+        self.assertTrue(self.app.update_rlrr_button.instate(["disabled"]))
+
+
+@unittest.skipUnless(REFERENCE.exists() and MIDI.exists(), "Example files unavailable")
+class EditTests(ChartWindowTests):
+    def setUp(self):
+        super().setUp()
+        self.original = json.loads(REFERENCE.read_text(encoding="utf-8"))
+        self.path.write_text(json.dumps(self.original), encoding="utf-8")
+        self.open_dialog.return_value = str(self.path)
+        self.app.file_menu.invoke("Open")
+        self.app.update()
+        self.assertFalse(self.errors, self.errors)
         self.error.assert_not_called()
-        return json.loads((copy or self.path).read_text(encoding="utf-8"))
 
     def test_update_metadata_without_local_assets(self):
         app = self.app

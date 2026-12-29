@@ -228,9 +228,14 @@ class Mid2RlrrApp(tk.Tk):
         self.drumkit_tab.set_instruments(deepcopy(data.get("instruments", [])))
         self.midi_tab.load_settings(data.get("highwaySettings", {}), path.name if path else "")
         self.notebook.select(self.metadata_tab)
+        tracks = self.audio_tab.song_tracks.paths + self.audio_tab.drum_tracks.paths
+        self._set_active_chart(path, chart, tracks)
+
+    def _set_active_chart(self, path, chart, tracks):
+        """Set the Update target without reloading the tabs or unloading the MIDI."""
         self.chart_path = path
         self.opened_chart = chart
-        self._saved_tracks = self.audio_tab.song_tracks.paths + self.audio_tab.drum_tracks.paths
+        self._saved_tracks = tracks
         self.title(f"{APP_TITLE} - {path.name}" if path else APP_TITLE)
         self.update_rlrr_button.state(["!disabled" if path else "disabled"])
         self._update_export_midi()
@@ -418,12 +423,13 @@ class Mid2RlrrApp(tk.Tk):
         except (OSError, ValueError) as error:
             messagebox.showerror(label, str(error), parent=self)
             return
-        if destination == self.chart_path:
-            old_title = self.opened_chart["recordingMetadata"].get("title", "")
-            self.opened_chart = chart
-            self._saved_tracks = paths
-            if button is self.update_rlrr_button and chart["recordingMetadata"]["title"] != old_title:
-                messagebox.showwarning(label, TITLE_WARNING, parent=self)
+        # The first export starts editing the saved chart. Later exports can be copies.
+        if self.chart_path is None or destination == self.chart_path:
+            previous = self.opened_chart
+            self._set_active_chart(destination, chart, paths)
+            if button is self.update_rlrr_button:
+                if chart["recordingMetadata"]["title"] != previous["recordingMetadata"].get("title", ""):
+                    messagebox.showwarning(label, TITLE_WARNING, parent=self)
         if warnings:
             messagebox.showwarning(
                 label, "Chart saved with MIDI mapping warnings.",
