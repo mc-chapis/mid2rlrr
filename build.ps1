@@ -78,15 +78,25 @@ try {
     $icon = Join-Path $PSScriptRoot 'assets\icon.png'
     # PyOpenGL looks up WGL extensions dynamically when the preview opens.
     & $venv -m PyInstaller --noconfirm --windowed --onefile --noupx --name mid2rlrr @(
-        '--specpath', 'build', '--workpath', 'build\pyinstaller', '--distpath', $stage.FullName,
+        '--specpath', 'build', '--workpath', 'build\pyinstaller', '--distpath', 'build\dist',
         '--icon', $icon, '--add-data', "${icon}:assets",
         '--hidden-import', 'OpenGL.Tk.win32', '--collect-submodules', 'OpenGL.WGL', 'main.py'
     )
     if ($LASTEXITCODE) { throw 'PyInstaller failed to build mid2rlrr.exe.' }
 
+    # Moving the PyInstaller output directly can carry an open write handle into bin.
+    Copy-Item -LiteralPath 'build\dist\mid2rlrr.exe' -Destination $stage.FullName
     $bin = New-Item -ItemType Directory -Path 'bin' -Force
     Get-ChildItem -LiteralPath $stage.FullName -File | Move-Item -Destination $bin.FullName -Force
     Remove-Item -LiteralPath $stage.FullName
+
+    # A writer can block both Explorer's icon lookup and Windows startup.
+    $app = Join-Path $bin.FullName 'mid2rlrr.exe'
+    try {
+        [System.IO.File]::Open($app, 'Open', 'Read', 'Read').Dispose()
+    } catch [System.IO.IOException] {
+        throw "Cannot open the published executable for reading: $app. $($_.Exception.Message)"
+    }
     Write-Host "Ready to distribute: $($bin.FullName)"
 } finally {
     Pop-Location
