@@ -63,6 +63,42 @@ class ChartWindowTests(unittest.TestCase):
         self.assertFalse(self.errors, self.errors)
 
 
+class PreviewVolumeTests(ChartWindowTests):
+    def test_footer_visibility_and_live_volume(self):
+        app = self.app
+        tab = app.chart_preview_tab
+        app.attributes("-alpha", 0)
+        app.deiconify()
+        for selected in (app.metadata_tab, app.audio_tab, app.drumkit_tab, app.midi_tab, tab):
+            app.notebook.select(selected)
+            app.update()
+            self.assertEqual(app.preview_volume.winfo_ismapped(), selected is tab)
+            self.assertEqual(app.import_drumkit_button.winfo_ismapped(), selected is app.drumkit_tab)
+
+        self.assertEqual(app.volume_slider.get(), 100)
+        app.volume_slider.set(45)
+        self.assertEqual(tab.volume_text.get(), "45%")
+        tab.timeline = Timeline({"instruments": [], "events": []})
+        tab.minimum = tab.position = 0
+        tab.mute.state(["!disabled"])
+        tab._start()
+        player = tab.player
+        self.assertEqual(player.volume, .45)
+        app.volume_slider.set(20)
+        self.assertEqual(player.volume, .2)
+        tab.mute.invoke()
+        self.assertEqual(player.volume, 0)
+        app.volume_slider.set(60)
+        self.assertEqual(player.volume, 0)
+        tab.mute.invoke()
+        self.assertIs(tab.player, player)
+        self.assertEqual(player.volume, .6)
+        tab.restart.invoke()
+        self.assertEqual(tab.player.volume, .6)
+        tab._pause()
+        self.assertFalse(self.errors, self.errors)
+
+
 class MidiCountTests(ChartWindowTests):
     def setUp(self):
         super().setUp()

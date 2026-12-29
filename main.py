@@ -281,8 +281,17 @@ class Mid2RlrrApp(tk.Tk):
             footer, text="Import Drumkit", command=self.drumkit_tab.choose_drumkit
         )
         self.import_drumkit_button.grid(row=0, column=0, sticky="w")
-        self.notebook.bind("<<NotebookTabChanged>>", self._update_drumkit_button)
-        self._update_drumkit_button()
+        preview = self.chart_preview_tab
+        self.preview_volume = ttk.Frame(footer)
+        self.preview_volume.grid(row=0, column=0, sticky="w", padx=(0, 8))
+        ttk.Label(self.preview_volume, text="Volume").pack(side="left")
+        ttk.Label(self.preview_volume, textvariable=preview.volume_text, width=5, anchor="e").pack(side="right")
+        self.volume_slider = ttk.Scale(
+            self.preview_volume, from_=0, to=100, length=140, variable=preview.volume
+        )
+        self.volume_slider.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.notebook.bind("<<NotebookTabChanged>>", self._update_footer)
+        self._update_footer()
 
         self.export_folder_button = ttk.Button(
             footer, text="Export folder", width=12, command=lambda: self._export(folder=True)
@@ -300,11 +309,14 @@ class Mid2RlrrApp(tk.Tk):
         )
         self.update_rlrr_button.grid(row=0, column=3)
 
-    def _update_drumkit_button(self, _event=None):
-        if self.notebook.select() == str(self.drumkit_tab):
-            self.import_drumkit_button.grid()
-        else:
-            self.import_drumkit_button.grid_remove()
+    def _update_footer(self, _event=None):
+        selected = self.notebook.select()
+        for tab, control in ((self.drumkit_tab, self.import_drumkit_button),
+                             (self.chart_preview_tab, self.preview_volume)):
+            if selected == str(tab):
+                control.grid()
+            else:
+                control.grid_remove()
 
     def _can_export_midi(self):
         return self.chart_path is not None and self.midi_tab.midi_file is None and not self._exporting

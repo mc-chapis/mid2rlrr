@@ -33,8 +33,9 @@ def _decoder(paths, start):
 class Playback:
     """One playback run. Pause and seek discard the decoder and its queued samples."""
 
-    def __init__(self, paths, start):
+    def __init__(self, paths, start, *, volume=1.0):
         self.start = start
+        self.volume = volume
         self.error = None
         self._origin = None
         self._blocks = queue.Queue(maxsize=20)
@@ -66,7 +67,17 @@ class Playback:
         except queue.Empty:
             output[:] = SILENCE
             return
-        output[:] = block
+        # Apply gain after dequeueing so the slider also affects buffered audio.
+        # Keep consuming blocks at zero volume to maintain the playback clock.
+        volume = self.volume
+        if volume == 0:
+            output[:] = SILENCE
+        else:
+            output[:] = block
+            if volume < 1:
+                samples = memoryview(output).cast("h")
+                for i, sample in enumerate(samples):
+                    samples[i] = round(sample * volume)
         # Anchor the clock to when this block reaches the speakers, not when decoded.
         latency = timing.outputBufferDacTime - timing.currentTime
         self._origin = perf_counter() + latency - self._frames / RATE

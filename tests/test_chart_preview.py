@@ -6,11 +6,12 @@ import tkinter as tk
 import unittest
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image, ImageChops, ImageStat
 
-from chart_preview.audio import RATE, _decoder
+from chart_preview.audio import FRAMES, RATE, Playback, _decoder
 from chart_preview.highway import Highway, LOOKAHEAD
 from chart_preview.notes import style
 from chart_preview.tab import ChartPreviewTab
@@ -134,6 +135,23 @@ class PreviewWidgetTests(unittest.TestCase):
             tab._seek(1.5)
             self.assertEqual(tab.position, 1.5)
 
+    def test_restart_starts_playback_from_stopped_and_playing(self):
+        tab = ChartPreviewTab(self.root, lambda: (chart(), []))
+        tab._enter(None)
+        tab.after_cancel(tab._resize_timer)
+        tab._seek(tab.timeline.duration)
+        self.assertIsNone(tab.player)
+        tab.restart.invoke()
+        self.assertEqual(tab.play.cget("text"), "Pause")
+        self.assertEqual(tab.player.start, tab.minimum)
+
+        tab._seek(1.5)
+        previous = tab.player
+        tab.restart.invoke()
+        self.assertIsNot(tab.player, previous)
+        self.assertEqual(tab.player.start, tab.minimum)
+        tab._pause()
+
     def test_fps_counts_rendered_frames_and_resets_on_pause(self):
         tab = ChartPreviewTab(self.root, lambda: (chart(), []), show_fps=True)
         tab.pack(expand=True, fill="both")
@@ -197,6 +215,21 @@ class PreviewWidgetTests(unittest.TestCase):
         view.road = Highway(Timeline(data), 512, 280)
         compare(.5)
         self.assertFalse(errors)
+
+
+class PlaybackVolumeTests(unittest.TestCase):
+    def test_live_volume_applies_to_queued_stereo_audio_and_keeps_time(self):
+        player = Playback([], 0)
+        block = struct.pack("<hh", 12000, -8000) * FRAMES
+        output = bytearray(len(block))
+        timing = SimpleNamespace(outputBufferDacTime=0, currentTime=0)
+        for _ in range(3):
+            player._blocks.put(block)
+        for volume, expected in ((.25, (3000, -2000)), (0, (0, 0)), (1, (12000, -8000))):
+            player.volume = volume
+            player._output(output, FRAMES, timing, None)
+            self.assertEqual(output, struct.pack("<hh", *expected) * FRAMES)
+        self.assertEqual(player._frames, 3 * FRAMES)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")

@@ -31,6 +31,9 @@ class ChartPreviewTab(ttk.Frame):
         self.position = None
         self.paths = []
         self.muted = tk.BooleanVar(self)
+        self.volume = tk.DoubleVar(self, value=100)
+        self.volume_text = tk.StringVar(self, value="100%")
+        self.volume.trace_add("write", self._update_volume)
         self.cursor = tk.DoubleVar(self)
 
         self.canvas = tk.Canvas(self, width=1, height=1, bg=BACKGROUND, highlightthickness=0)
@@ -51,7 +54,7 @@ class ChartPreviewTab(ttk.Frame):
         self.play.pack(side="left")
         self.restart = ttk.Button(controls, text="Restart", width=8, command=self._restart)
         self.restart.pack(side="left", padx=(4, 0))
-        self.mute = ttk.Checkbutton(controls, text="Mute", variable=self.muted, command=self._mute)
+        self.mute = ttk.Checkbutton(controls, text="Mute", variable=self.muted, command=self._update_volume)
         self.mute.pack(side="right")
         self.clock = ttk.Label(controls, width=19, anchor="center")
         self.clock.pack(side="right")
@@ -189,7 +192,7 @@ class ChartPreviewTab(ttk.Frame):
     def _start(self):
         if self.position >= self.timeline.duration:
             self.position = self.minimum
-        self.player = Playback([] if self.muted.get() else self.paths, self.position)
+        self.player = Playback(self.paths, self.position, volume=self._gain())
         if self._fps_label is not None:
             self._fps_start = perf_counter()
             self._fps_frames = 0
@@ -224,14 +227,19 @@ class ChartPreviewTab(ttk.Frame):
             if self._fps_label is not None and self._fps_label.winfo_exists():
                 self._fps_label.configure(text="0 FPS")
 
-    def _mute(self):
+    def _gain(self):
+        return 0.0 if self.muted.get() else round(self.volume.get()) / 100
+
+    def _update_volume(self, *_args):
+        self.volume_text.set(f"{self.volume.get():.0f}%")
         if self.player:
-            self._pause()
-            self._start()
+            self.player.volume = self._gain()
 
     def _restart(self, _event=None):
         if self.timeline:
-            self._seek(self.minimum)
+            self._pause()
+            self.position = self.minimum
+            self._start()
             self.canvas.focus_set()
 
     def _seek(self, value):
