@@ -11,6 +11,16 @@ class Hit(NamedTuple):
     strength: int     # -1 ghost, 0 regular, 1 accent
 
 
+def note_strength(velocity, settings, *, is_kick):
+    if is_kick:
+        return 0
+    if settings.get("ghostNotes", True) and velocity < settings.get("ghostNoteThreshold", 63):
+        return -1
+    if settings.get("accentNotes", True) and velocity >= settings.get("accentNoteThreshold", 126):
+        return 1
+    return 0
+
+
 def _seconds(event):
     value = event.get("time")
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
@@ -33,8 +43,6 @@ class Timeline:
                 self.lanes.append(piece["class"])
 
         settings = chart.get("highwaySettings", {})
-        ghost = settings.get("ghostNoteThreshold", 63) if settings.get("ghostNotes", True) else -1
-        accent = settings.get("accentNoteThreshold", 126) if settings.get("accentNotes", True) else 128
         self.hits = []
         legacy_tempos = []
         for event in chart["events"]:
@@ -48,9 +56,7 @@ class Timeline:
             if not velocity:
                 continue
             lane = indices[name]
-            strength = 0
-            if lane is not None:
-                strength = -1 if velocity <= ghost else 1 if velocity >= accent else 0
+            strength = note_strength(velocity, settings, is_kick=lane is None)
             self.hits.append(Hit(_seconds(event), lane, strength))
         self.hits.sort(key=lambda hit: hit.time)
         self.times = [hit.time for hit in self.hits]

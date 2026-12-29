@@ -11,6 +11,7 @@ from unittest.mock import patch
 import mido
 from PIL import Image
 
+from chart_preview.timeline import Timeline
 from main import APP_TITLE, Mid2RlrrApp
 
 
@@ -60,6 +61,102 @@ class ChartWindowTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.01)
         self.assertFalse(self.errors, self.errors)
+
+
+class MidiCountTests(ChartWindowTests):
+    def setUp(self):
+        super().setUp()
+        self.midi = self.app.midi_tab
+        self.app.attributes("-alpha", 0)
+        self.app.deiconify()
+        self.app.notebook.select(self.midi)
+        self.app.update()
+        self.assertFalse(self.midi.note_summary.winfo_ismapped())
+        source = mido.MidiFile()
+        source.add_track()
+        track = source.add_track()
+        for note, velocity in ((38, 63), (38, 90), (38, 126), (36, 127), (44, 50), (44, 50), (44, 0)):
+            track.append(mido.Message("note_on", note=note, velocity=velocity))
+        track.append(mido.Message("note_off", note=44))
+        source.add_track().append(mido.Message("note_on", note=44))
+        self.midi._set_midi("test.mid", source)
+
+    def _import_kit(self):
+        self.app.notebook.select(self.app.drumkit_tab)
+        self.app.update()
+        self.path.write_text(json.dumps({"instruments": [
+            {"class": "BP_Snare_C", "midiNotes": [38]},
+            {"class": "BP_Kick_C", "midiNotes": [36]},
+        ]}), encoding="utf-8")
+        self.open_dialog.return_value = str(self.path)
+        self.app.import_drumkit_button.invoke()
+        self.app.notebook.select(self.midi)
+
+    def _check_counts(self, regular, ghost, accent, ignored):
+        self.app.update()
+        self.assertFalse(self.errors, self.errors)
+        self.assertTrue(self.midi.note_summary.winfo_ismapped())
+        lines = self.midi.note_counts.cget("text").splitlines()
+        total = regular + ghost + accent
+        self.assertEqual([int(line.split()[0]) for line in lines[:-1]], [regular, ghost, accent])
+        self.assertEqual(lines[-1], f"{total} total valid {'note' if total == 1 else 'notes'}")
+        warning = self.midi.ignored_notes
+        self.assertEqual(int(warning.cget("text").split()[0]), ignored)
+        self.assertEqual(str(warning.cget("foreground")), "red" if ignored else "")
+        if total:
+            chart, _ = self.app._preview_source()
+            strengths = [hit.strength for hit in Timeline(chart).hits]
+            self.assertEqual([strengths.count(s) for s in (0, -1, 1)], [regular, ghost, accent])
+
+    def test_track_mapping_and_unload(self):
+        self._check_counts(0, 0, 0, 6)
+        self._import_kit()
+        self._check_counts(3, 0, 1, 2)
+        self.midi.track_input.current(0)
+        self._check_counts(0, 0, 0, 0)
+        self.midi.track_input.current(2)
+        self._check_counts(0, 0, 0, 1)
+        self.midi.unload_midi_button.invoke()
+        self.app.update()
+        self.assertFalse(self.midi.note_summary.winfo_ismapped())
+
+    def test_switching_tabs_commits_pending_midi_id(self):
+        self._import_kit()
+        self.midi.track_input.current(2)
+        self._check_counts(0, 0, 0, 1)
+        row = self.app.drumkit_tab.rows[0]
+        for note, matched in ((44, 1), (38, 0)):
+            self.app.notebook.select(self.app.drumkit_tab)
+            self.app.update()
+            if not row.details.winfo_ismapped():
+                row.toggle.invoke()
+                self.app.update()
+            first_note = row.details.winfo_children()[2]
+            entry = first_note.winfo_children()[1]
+            entry.focus_set()
+            self.app.update()
+            entry.delete(0, "end")
+            entry.insert(0, str(note))
+            # Switch directly from the edited field without pressing Enter.
+            self.app.notebook.select(self.midi)
+            self._check_counts(matched, 0, 0, 1 - matched)
+
+    def test_velocity_and_toggle_changes(self):
+        self._import_kit()
+        # At the default thresholds, velocity 63 is regular and 126 is accented.
+        self._check_counts(3, 0, 1, 2)
+        self.midi.ghost_note_velocity_var.set("90")
+        self._check_counts(2, 1, 1, 2)
+        self.midi.ghost_note_velocity_var.set("91")
+        self._check_counts(1, 2, 1, 2)
+        self.midi.accent_note_velocity_var.set("127")
+        self._check_counts(2, 2, 0, 2)
+        self.midi.ghost_notes_enabled_var.set(False)
+        self._check_counts(4, 0, 0, 2)
+        self.midi.accent_note_velocity_var.set("90")
+        self._check_counts(2, 0, 2, 2)
+        self.midi.accent_notes_enabled_var.set(False)
+        self._check_counts(4, 0, 0, 2)
 
 
 class FirstExportTests(ChartWindowTests):

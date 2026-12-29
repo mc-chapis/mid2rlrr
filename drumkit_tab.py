@@ -28,6 +28,8 @@ class _NumberEntry(ttk.Entry):
         self.insert(0, self._saved)
         self.configure(validate="key", validatecommand=(self.register(self._valid), "%P"))
         self.bind("<FocusOut>", self._commit)
+        # The next tab can read the kit before Tk delivers FocusOut.
+        self.bind("<Unmap>", self._commit)
         self.bind("<Return>", self._commit)
         self.bind("<Escape>", self._restore)
 

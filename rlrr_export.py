@@ -144,6 +144,20 @@ def save_folder(destination, chart, audio_paths, preview_start=None, *, assets=(
         staged.rename(folder)
 
 
+def is_note_on(message):
+    return message.type == "note_on" and message.velocity > 0
+
+
+def midi_mapping(instruments):
+    mapping = {}
+    duplicates = set()
+    for piece in instruments:
+        for note in piece["midiNotes"]:
+            if mapping.setdefault(note, piece) is not piece:
+                duplicates.add(note)
+    return mapping, duplicates
+
+
 def _timeline(midi_file, track_index):
     # Format 1 generally stores timing in a conductor track. Format 2 tracks are independent.
     for index, track in enumerate(midi_file.tracks):
@@ -154,7 +168,7 @@ def _timeline(midi_file, track_index):
             tick += message.time
             if message.type in ("set_tempo", "time_signature"):
                 yield tick, message
-            elif index == track_index and message.type == "note_on" and message.velocity:
+            elif index == track_index and is_note_on(message):
                 yield tick, message
 
 
@@ -168,13 +182,7 @@ def convert_midi(midi_file, track_index, instruments):
     if len({piece["name"] for piece in instruments}) != len(instruments):
         raise ValueError("Give each instrument of the same class a different ID.")
 
-    mapping = {}
-    duplicates = set()
-    for piece in instruments:
-        for note in piece["midiNotes"]:
-            if mapping.setdefault(note, piece) is not piece:
-                duplicates.add(note)
-
+    mapping, duplicates = midi_mapping(instruments)
     events = []
     unmapped = set()
     used_duplicates = set()
@@ -286,10 +294,7 @@ def build_chart(metadata, audio, drumkit, midi, existing=None, *, authoring_tool
         },
         "highwaySettings": {
             **source.get("highwaySettings", {}),
-            "ghostNotes": midi.ghost_notes_enabled_var.get(),
-            "accentNotes": midi.accent_notes_enabled_var.get(),
-            "ghostNoteThreshold": int(midi.ghost_note_velocity_var.get() or 63),
-            "accentNoteThreshold": int(midi.accent_note_velocity_var.get() or 126),
+            **midi.highway_settings(),
         },
         "instruments": instruments,
         "events": events,

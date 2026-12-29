@@ -1,9 +1,13 @@
 import tkinter as tk
+from collections import Counter
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import mido
 from mido.midifiles.meta import KeySignatureError
+
+from chart_preview.timeline import note_strength
+from rlrr_export import is_note_on, midi_mapping
 
 
 MIDI_EXTENSIONS = (".mid", ".midi")
@@ -11,9 +15,30 @@ DIFFICULTIES = ("Easy", "Medium", "Hard", "Expert")
 MAX_MIDI_VELOCITY = 127
 
 
+def count_notes(track, instruments, settings):
+    mapping, _ = midi_mapping(instruments)
+    strengths = Counter()
+    ignored = 0
+    for message in track:
+        if not is_note_on(message):
+            continue
+        piece = mapping.get(message.note)
+        if piece is None:
+            ignored += 1
+        else:
+            strength = note_strength(message.velocity, settings, is_kick=piece["class"] == "BP_Kick_C")
+            strengths[strength] += 1
+    return strengths[0], strengths[-1], strengths[1], ignored
+
+
+def _note_text(count, kind):
+    return f"{count} {kind} note" + ("" if count == 1 else "s")
+
+
 class MidiTab(ttk.Frame):
-    def __init__(self, parent):
+    def __init__(self, parent, drumkit):
         super().__init__(parent, padding=12)
+        self.drumkit = drumkit
         self.midi_file = None
         self.midi_path_var = tk.StringVar(self)
         self.track_var = tk.StringVar(self)
@@ -35,7 +60,58 @@ class MidiTab(ttk.Frame):
         self.unload_midi_button = ttk.Button(
             self, text="Unload MIDI", command=lambda: self._set_midi("", None), state="disabled"
         )
-        self.unload_midi_button.grid(row=3, column=0, columnspan=2, sticky="w")
+        self.unload_midi_button.grid(row=3, column=0, sticky="nw")
+
+        self.note_summary = ttk.Frame(self)
+        self.note_counts = ttk.Label(self.note_summary, justify="right")
+        self.note_counts.pack(anchor="e")
+        self.ignored_notes = ttk.Label(self.note_summary)
+        self.ignored_notes.pack(anchor="e")
+        self._counts_pending = False
+        for variable in (
+            self.midi_path_var, self.track_var,
+            self.ghost_notes_enabled_var, self.ghost_note_velocity_var,
+            self.accent_notes_enabled_var, self.accent_note_velocity_var,
+        ):
+            variable.trace_add("write", self._schedule_counts)
+        # Pick up drumkit edits when returning to this tab, just like Chart Preview.
+        self.bind("<Map>", self._schedule_counts)
+
+    def highway_settings(self):
+        return {
+            "ghostNotes": self.ghost_notes_enabled_var.get(),
+            "accentNotes": self.accent_notes_enabled_var.get(),
+            "ghostNoteThreshold": int(self.ghost_note_velocity_var.get() or 63),
+            "accentNoteThreshold": int(self.accent_note_velocity_var.get() or 126),
+        }
+
+    def _schedule_counts(self, *_args):
+        if not self._counts_pending:
+            self._counts_pending = True
+            self.after_idle(self._update_counts)
+
+    def _update_counts(self):
+        self._counts_pending = False
+        if self.midi_file is None:
+            self.note_summary.grid_remove()
+            return
+
+        index = self.track_input.current()
+        track = self.midi_file.tracks[index] if index >= 0 else ()
+        regular, ghost, accent, ignored = count_notes(
+            track, self.drumkit.instruments, self.highway_settings()
+        )
+        self.note_counts.configure(text="\n".join((
+            _note_text(regular, "regular"),
+            _note_text(ghost, "ghost"),
+            _note_text(accent, "accented"),
+            _note_text(regular + ghost + accent, "total valid"),
+        )))
+        self.ignored_notes.configure(
+            text=_note_text(ignored, "ignored") + " (not matching any drum piece)",
+            foreground="red" if ignored else "",
+        )
+        self.note_summary.grid(row=3, column=1, columnspan=3, sticky="ne")
 
     def load_settings(self, highway, filename):
         self._set_midi("", None)
@@ -140,7 +216,7 @@ class MidiTab(ttk.Frame):
             # A conductor track often comes before the playable tracks.
             first_playable = next(
                 (i for i, track in enumerate(tracks)
-                 if any(m.type == "note_on" and m.velocity for m in track)),
+                 if any(map(is_note_on, track))),
                 0,
             )
             self.track_input.current(first_playable)

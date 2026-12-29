@@ -247,7 +247,7 @@ class Mid2RlrrApp(tk.Tk):
         self.metadata_tab = MetadataTab(self.notebook)
         self.audio_tab = AudioTab(self.notebook)
         self.drumkit_tab = DrumkitTab(self.notebook)
-        self.midi_tab = MidiTab(self.notebook)
+        self.midi_tab = MidiTab(self.notebook, self.drumkit_tab)
         self.midi_tab.midi_path_var.trace_add("write", self._update_export_midi)
         self.chart_preview_tab = ChartPreviewTab(self.notebook, self._preview_source)
 
