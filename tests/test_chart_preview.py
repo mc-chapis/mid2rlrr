@@ -86,6 +86,21 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(loaded["recordingMetadata"], data["recordingMetadata"])
             self.assertEqual(len(load_instruments(path)), 4)
 
+    def test_import_converts_quoted_hit_and_tempo_times(self):
+        data = chart()
+        data["events"][0]["time"] = "0.125"
+        data["bpmEvents"] = [{"time": "0.375", "bpm": 60}, {"time": 1.125, "bpm": 120}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "quoted-times.rlrr"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            loaded = load_chart(path)
+
+        self.assertEqual(loaded["events"][0]["time"], .125)
+        self.assertEqual(loaded["events"][1:], data["events"][1:])
+        timeline = Timeline(loaded)
+        self.assertEqual(timeline.times[0], .125)
+        self.assertEqual(timeline.starts, [0, .375, 1.125])
+
 
 class RenderTests(unittest.TestCase):
     def test_shapes_and_projection(self):

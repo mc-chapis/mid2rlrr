@@ -70,6 +70,17 @@ def load_chart(path):
         entries = chart.get(key)
         if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
             raise ValueError(f"Invalid or missing {key} in the chart.")
+        # Some charts store event times as quoted seconds.
+        for entry in entries:
+            time = entry.get("time")
+            if isinstance(time, str):
+                try:
+                    seconds = float(time)
+                except ValueError:
+                    raise ValueError(f"Invalid event time in {key}.") from None
+                if not _is_number(seconds) or seconds < 0:
+                    raise ValueError(f"Invalid event time in {key}.")
+                entry["time"] = seconds
     for key in ("title", "artist", "creator", "description", "albumName", "coverImagePath"):
         if not isinstance(metadata.get(key, ""), str):
             raise ValueError(f"Invalid {key} in recording metadata.")
