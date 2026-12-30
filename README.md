@@ -2,6 +2,8 @@
 
 MIDI to [Paradiddle](https://paradiddleapp.com/) chart format converter
 
+<img width="696" height="387" alt="image" src="https://github.com/user-attachments/assets/fc1e0236-7bfd-468d-b583-a9342ccacc56" />
+
 This tool is meant for DAW users, allowing them to quickly generate song folders and update existing charts, using the workflow they're already used to as the basis for charting.
 
 - This tool **does not** convert charts from five-fret rhythm games. For that, please use [ParadiddleUtilities](https://github.com/emretanirgan/ParadiddleUtilities);
