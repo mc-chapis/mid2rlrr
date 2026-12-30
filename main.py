@@ -20,7 +20,7 @@ from rlrr_export import (
 from rlrr_import import asset_path, load_chart
 
 
-APP_TITLE = "mid2rlrr 0.1"
+APP_TITLE = "mid2rlrr 0.2"
 ALBUM_ART_BUTTON_SIZE = 112
 ALBUM_ART_PREVIEW_SIZE = ALBUM_ART_BUTTON_SIZE - 12
 TITLE_WARNING = (

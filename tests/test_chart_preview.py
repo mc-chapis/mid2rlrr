@@ -52,6 +52,21 @@ class TimelineTests(unittest.TestCase):
         data["highwaySettings"].update(ghostNotes=False, accentNotes=False)
         self.assertTrue(all(hit.strength == 0 for hit in Timeline(data).hits))
 
+    def test_lanes_follow_kit_order_for_charted_instrument_ids(self):
+        data = chart()
+        ride = {"name": "BP_Ride20_C_0", "class": "BP_Ride20_C"}
+        data["instruments"] = [*KIT, ride]
+        data["events"] = [
+            {"name": KIT[3]["name"], "time": 1},
+            {"name": KIT[2]["name"], "time": 2, "vel": 20},
+            {"name": KIT[1]["name"], "time": 2, "vel": 100},
+            {"name": KIT[0]["name"], "time": 0, "bpm": 120},
+            {"name": ride["name"], "time": 2, "vel": 0},
+        ]
+        line = Timeline(data)
+        self.assertEqual(line.lanes, ["BP_Snare_C", "BP_China15_C"])
+        self.assertEqual([hit.lane for hit in line.hits], [1, 0, None])
+
     def test_grid_follows_tempo_changes_and_keeps_beat_phase(self):
         data = chart()
         data["bpmEvents"] = [{"time": .375, "bpm": 60}, {"time": 1.125, "bpm": 120}]
@@ -87,7 +102,7 @@ class RenderTests(unittest.TestCase):
     def test_notes_disappear_at_strike_and_seek_is_repeatable(self):
         data = chart()
         road = Highway(Timeline(data), 800, 400)
-        data["events"] = []
+        data["events"] = [event for event in data["events"] if event["time"] == 1]
         empty = Highway(Timeline(data), 800, 400)
         frame = road.frame(1.9)
         self.assertNotEqual(frame.tobytes(), empty.frame(1.9).tobytes())
@@ -96,13 +111,15 @@ class RenderTests(unittest.TestCase):
 
     def test_kick_covers_all_lanes_and_ignores_velocity(self):
         data = chart()
+        earlier_hits = [{"time": .25, "name": piece["name"]} for piece in (KIT[2], KIT[3])]
         frames = []
         for velocity in (20, 100, 127):
-            data["events"] = [{"time": 1, "vel": velocity, "name": "BP_Kick_C_0"}]
+            data["events"] = [*earlier_hits, {"time": 1, "vel": velocity, "name": KIT[1]["name"]}]
             road = Highway(Timeline(data), 800, 400)
+            self.assertEqual(road.count, 2)
             frame = road.frame(.5)
             y, unit = road.project(.5)
-            for x in (-1.4, 0, 1.4):
+            for x in (-.9, 0, .9):
                 r, g, b = frame.getpixel((round(road.center + unit * x), round(y)))
                 self.assertGreater(b, g)
                 self.assertGreater(b, r)
@@ -210,9 +227,9 @@ class PreviewWidgetTests(unittest.TestCase):
         self.root.update()
         view.road = Highway(Timeline(data), 512, 280)
         compare(1.4)
-        data["instruments"] = [KIT[1]]
         data["events"] = [data["events"][1]]
         view.road = Highway(Timeline(data), 512, 280)
+        self.assertEqual(view.road.timeline.lanes, [])
         compare(.5)
         self.assertFalse(errors)
 

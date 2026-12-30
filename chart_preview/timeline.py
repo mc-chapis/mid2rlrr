@@ -30,13 +30,17 @@ def _seconds(event):
 
 class Timeline:
     def __init__(self, chart):
+        active_names = {
+            event.get("name") for event in chart["events"]
+            if "bpm" not in event and event.get("vel", 100)
+        }
         self.lanes = []
         indices = {}
         for piece in chart["instruments"]:
             name = piece["name"]
             if name in indices:
                 raise ValueError("Give each instrument of the same class a different ID.")
-            if piece["class"] == "BP_Kick_C":
+            if piece["class"] == "BP_Kick_C" or name not in active_names:
                 indices[name] = None
             else:
                 indices[name] = len(self.lanes)
