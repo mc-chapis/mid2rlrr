@@ -76,8 +76,24 @@ def _surface(cymbal, strength):
     return Image.frombytes("L", size, bytes(shades)), Image.frombytes("L", size, bytes(mask))
 
 
+def _kick_face():
+    """A soft central highlight with feathered edges over the dark kick bar."""
+    face = Image.new("RGBA", (144, 32))
+    for j in range(face.height):
+        y = 2 * (j + .5) / face.height - 1
+        alpha = round(255 * min(1, (1 - abs(y)) * 8))
+        for i in range(face.width):
+            x = 2 * (i + .5) / face.width - 1
+            light = .90 + .30 * (1 - x * x) * (1 - y * y)
+            rgb = tuple(round(channel * light) for channel in (62, 83, 139))
+            face.putpixel((i, j), (*rgb, alpha))
+    return face
+
+
 @lru_cache(maxsize=128)
 def note_texture(drum_class, strength):
+    if drum_class == "BP_Kick_C":
+        return _kick_face()
     cymbal, palette = style(drum_class)
     light, alpha = _surface(cymbal, strength)
     pad, face, rim = map(ImageColor.getrgb, palette)

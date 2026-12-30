@@ -134,9 +134,10 @@ class GLHighway(GLFrame):
             # the cymbal height and premultiply alpha before mipmap filtering.
             textures = {(drum, strength): note_texture(drum, strength)
                         for drum in dict.fromkeys(road.timeline.lanes) for strength in (-1, 0, 1)}
-            width = max((t.width for t in textures.values()), default=1)
-            height = max((t.height for t in textures.values()), default=1)
-            pixels = bytearray(width * height * 4 * max(1, len(textures)))
+            textures["BP_Kick_C", 0] = note_texture("BP_Kick_C", 0)
+            width = max(t.width for t in textures.values())
+            height = max(t.height for t in textures.values())
+            pixels = bytearray(width * height * 4 * len(textures))
             self.layers.clear()
             for i, (key, image) in enumerate(textures.items()):
                 offset = i * width * height * 4
@@ -145,7 +146,7 @@ class GLHighway(GLFrame):
                 self.layers[key] = (i, image.height / height)
             GL.glActiveTexture(GL.GL_TEXTURE1)
             GL.glTexImage3D(GL.GL_TEXTURE_2D_ARRAY, 0, GL.GL_RGBA8, width, height,
-                            max(1, len(textures)), 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(pixels))
+                            len(textures), 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(pixels))
             GL.glGenerateMipmap(GL.GL_TEXTURE_2D_ARRAY)
         self.uploaded = road
 

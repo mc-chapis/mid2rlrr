@@ -10,6 +10,11 @@ from .notes import sprite, style
 BACKGROUND = "#14072c"
 LOOKAHEAD = 1.25
 STRIKE = .862
+LANE_WIDTH = .155
+STRIKE_DEPTH = .17
+EXTENSION = .65
+PERSPECTIVE = .29
+FAR_SCALE = 1 / (1 + PERSPECTIVE * LOOKAHEAD)
 
 
 class Highway:
@@ -17,19 +22,21 @@ class Highway:
         self.timeline = timeline
         # Keep the camera level and the lane pitch constant as kit size changes.
         self.count = max(1, len(timeline.lanes))
-        height = min(height * .94, width * .98 / (.155 * (self.count + 1.4)))
+        self.slope = LANE_WIDTH * (1 - FAR_SCALE) / STRIKE
+        # Fit the widest edge of the strike strip, including both end caps.
+        span = (self.count + 2 * EXTENSION) * (1 + STRIKE_DEPTH * self.slope) + .1
+        height = min(height * .94, width * .98 / (LANE_WIDTH * span))
         self.height = max(1, round(height))
-        self.unit = self.height * .155
-        self.size = (ceil(self.unit * (self.count + 1.4)), self.height)
+        self.unit = self.height * LANE_WIDTH
+        self.size = (ceil(self.unit * span), self.height)
         self.center = self.size[0] / 2
         self.strike = self.height * STRIKE
-        self.slope = (self.unit - self.project(LOOKAHEAD)[1]) / self.strike
         self.base, self.targets = self._road()
 
     def project(self, remaining):
         # Perspective foreshortening affects both lane spacing and scrolling speed.
-        scale = 1 / (1 + .29 * remaining)
-        y = self.strike * (1 - remaining * scale * (1 / LOOKAHEAD + .29))
+        scale = 1 / (1 + PERSPECTIVE * remaining)
+        y = self.strike * (1 - remaining * scale * (1 / LOOKAHEAD + PERSPECTIVE))
         return y, self.unit * scale
 
     def _road(self):
@@ -38,7 +45,7 @@ class Highway:
         road = Image.new("RGB", (w * aa, h * aa), BACKGROUND)
         draw = ImageDraw.Draw(road)
         cx, unit = self.center * aa, self.unit * aa
-        far = unit / (1 + .29 * LOOKAHEAD)
+        far = unit * FAR_SCALE
         near = far + self.slope * h * aa
         for y in range(h * aa):
             t = y / (h * aa)
@@ -56,13 +63,13 @@ class Highway:
                 draw.line((x0 + (x1 - x0) * a, h * aa * a, x0 + (x1 - x0) * b, h * aa * b),
                           fill=color, width=max(1, round(.023 * unit)))
         y = self.strike * aa
-        half = unit * self.count / 2
-        depth = unit * .17
-        for extra, color in ((.65, "#303a87"), (.46, "#211c31"), (0, "#08080c")):
-            end = half + extra * unit
-            draw.polygon([(cx - end + .04 * unit, y - depth), (cx + end - .04 * unit, y - depth),
-                          (cx + end + .04 * unit, y + depth), (cx - end - .04 * unit, y + depth)],
-                         fill=color)
+        depth = unit * STRIKE_DEPTH
+        for extra, color in ((EXTENSION, "#303a87"), (.46, "#211c31")):
+            offset = self.count / 2 + extra
+            top = offset * (unit - self.slope * depth)
+            bottom = offset * (unit + self.slope * depth)
+            draw.polygon([(cx - top, y - depth), (cx + top, y - depth),
+                          (cx + bottom, y + depth), (cx - bottom, y + depth)], fill=color)
         for lane, drum in enumerate(self.timeline.lanes):
             offset = lane + .5 - self.count / 2
             x = cx + offset * unit
@@ -102,7 +109,7 @@ class Highway:
                 y, unit = self.project(hit.time - now)
                 depth = unit * unit / self.unit
                 painter.bar(y, unit * self.count, .235 * depth, (17, 23, 42))
-                painter.bar(y, unit * self.count, .16 * depth, (62, 83, 139))
+                painter.note(self.center, y, unit * self.count, .18 * depth, 0, "BP_Kick_C", 0)
         for hit in reversed(hits):
             if hit.lane is None:
                 continue

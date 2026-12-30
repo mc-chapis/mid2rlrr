@@ -99,6 +99,23 @@ class RenderTests(unittest.TestCase):
         self.assertLess(highway.project(.5)[1], highway.project(0)[1])
         self.assertLess(highway.project(1)[0], highway.project(.5)[0])
 
+    def test_strike_extensions_follow_lane_perspective(self):
+        for count in (2, 14):
+            kit = [{"name": str(i), "class": "BP_HiHat_C"} for i in range(count)]
+            events = [{"name": piece["name"], "time": 1} for piece in kit]
+            road = Highway(Timeline({"instruments": kit, "events": events}), 2200, 840)
+            strip = road.base
+            center = round(road.center)
+            strike = round(road.strike)
+            wing = round(road.center - (count / 2 + .2) * road.unit)
+            self.assertEqual(strip.getpixel((center, strike)), strip.getpixel((wing, strike)))
+
+            # The outer edge projects like a lane boundary beyond the last pad.
+            for row in (strike - 16, strike + 16):
+                left = next(x for x in range(center) if strip.getpixel((x, row))[2] > 90)
+                pitch = road.unit + (row - road.strike) * road.slope
+                self.assertAlmostEqual(road.center - left, (count / 2 + .65) * pitch, delta=1)
+
     def test_notes_disappear_at_strike_and_seek_is_repeatable(self):
         data = chart()
         road = Highway(Timeline(data), 800, 400)
@@ -119,10 +136,12 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(road.count, 2)
             frame = road.frame(.5)
             y, unit = road.project(.5)
-            for x in (-.9, 0, .9):
+            center_blue = frame.getpixel((round(road.center), round(y)))[2]
+            for x in (-.9, .9):
                 r, g, b = frame.getpixel((round(road.center + unit * x), round(y)))
                 self.assertGreater(b, g)
                 self.assertGreater(b, r)
+                self.assertGreater(center_blue, b)
             frames.append(frame.tobytes())
         self.assertEqual(frames[0], frames[1])
         self.assertEqual(frames[1], frames[2])
