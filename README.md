@@ -38,6 +38,14 @@ Before using the tool, you need these files in advance:
 
 This is useful for quick metadata or chart edits, without having to recreate the entire song package.
 
+### Export .mid from .rlrr
+
+This tool also converts the other way around - useful if you lost the source project for a given chart.
+
+- Use File > Load and select the .rlrr you want to convert;
+- Check the MIDI IDs in the Drumkit tab - for the most part, the first binding will be used, except for the hihat, which will use the first binding for closed, and try to use the second for open (if this information exists in the chart);
+- Click File > Export MIDI to save the .mid file in your desired location.
+
 ## Requirements
 
 On Windows, just download the .7z file in [Releases](https://github.com/mc-chapis/mid2rlrr/releases/latest) and run `mid2rlrr.exe`.
