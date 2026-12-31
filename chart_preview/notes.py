@@ -1,7 +1,7 @@
 """Procedural, cached note textures. The palette gives the pad, lit face and rim colors."""
 
 from functools import lru_cache
-from math import cos, exp, hypot, pi
+from math import cos, exp, hypot, pi, sin
 
 from PIL import Image, ImageColor, ImageFilter
 
@@ -20,7 +20,7 @@ PALETTE = {
     "Triangle":    ("#68ad7a", "#c6ead0", "#f3fff4"),
     "Tambourine1": ("#a32540", "#ea7898", "#ffcce0"),
     "Tambourine2": ("#a8584e", "#ecb6ae", "#ffeae4"),
-    "Snare":       ("#a30011", "#dd1037", "#ff587b"),
+    "Snare":       ("#a30011", "#eb002b", "#ff587b"),
     "SnareRT2":    ("#d9d381", "#f6f5d4", "#fffff4"),
     "Tom1":        ("#086b6e", "#64babc", "#c6f3f8"),
     "Tom2":        ("#033600", "#078200", "#62db32"),
@@ -76,36 +76,35 @@ def _surface(cymbal, strength):
         y = (j + 0.5 - size[1] / 2) / (36 if cymbal else 19)
         for i in range(size[0]):
             x = (i + 0.5 - size[0] / 2) / 56
-            alpha = 255
             if cymbal:
                 r = hypot(x, y)
-                # Dark recessed center, bright outer bevel and a crescent along the near edge.
-                level = 28 + 46 * r + 20 * y + 91 * exp(-((r - .89) / .105) ** 2)
-                level += 32 * exp(-((x + .53) ** 2 + (y - .46) ** 2) * 10)
-                if strength == 1:
-                    level += 67 + 26 * exp(-r * r * 10)
-                if strength == -1 and r < .77:
-                    r = 2
-            else:
-                r = max(abs(x), abs(y))
-                # The rectangular notes have dark corners and a bright curved front lip.
-                level = 140 + 26 * y - 112 * x ** 4 - 28 * y ** 4
-                level += 67 * exp(-((y - .67 + .44 * x * x) / .32) ** 2)
-                if strength == 1:
-                    level += 42
                 if strength == -1:
-                    level = 110 + 85 * y
-                    if abs(x) <= .9 and y <= .58:
-                        alpha = 0
+                    # A narrow, hollow ring with a darker inner wall.
+                    alpha = 255 if .80 <= r <= 1 else 0
+                    level = 30 + 60 * (r - .8) - 6 * y + 14 * y ** 6
                 else:
-                    # Let the next note show through the bevel instead of
-                    # interpolating the dark corners toward opaque black.
-                    alpha = round(255 * max(0, 1 - abs(x) ** 8) * max(0, 1 - abs(y) ** 8))
-                    level = max(86, level)
-            if strength == -1 and cymbal:
-                level = 92 + 37 * y
+                    # The recessed center sits slightly behind the broad front bevel.
+                    alpha = 255 if r <= 1 else 0
+                    bevel = max(0, hypot(x, y + .14) + .032 * sin(11 * x + 5 * y))
+                    level = 31 + 88 * min(1, bevel ** 2.6) + 10 * y
+                    level += 36 * exp(-((bevel - .72) / .10) ** 2)
+                    level += strength * (26 + 48 * r * r)
+            else:
+                inside = max(abs(x), abs(y)) <= 1
+                if strength == -1:
+                    # A faint back edge closes the frame without filling its center.
+                    alpha = 65 if inside and y < -.86 else 0
+                    if inside and (abs(x) > .89 or y > .56):
+                        alpha = 255
+                    level = 60 + 28 * y + 44 * y ** 4 + 18 * (1 - x * x)
+                else:
+                    # Curved lip, with transparent corners where consecutive notes overlap.
+                    alpha = round(255 * (1 - x ** 8) * (1 - y ** 16)) if inside else 0
+                    level = 128 + 38 * strength - 92 * x ** 4 - 10 * y ** 4
+                    level += 48 * exp(-((y - .64 + 1.12 * x * x) / .28) ** 2)
+                    level = max(80, level)
             shades.append(max(0, min(255, round(level))))
-            mask.append(0 if r > 1 else alpha)
+            mask.append(alpha)
     return Image.frombytes("L", size, bytes(shades)), Image.frombytes("L", size, bytes(mask))
 
 
@@ -139,8 +138,8 @@ def note_texture(drum_class, strength):
     body = colored.convert("RGBA")
     body.putalpha(alpha)
     glow = Image.new("RGBA", light.size, pad)
-    opacity = (.45 if strength else .28) if strength >= 0 else .08
-    glow.putalpha(alpha.filter(ImageFilter.GaussianBlur(8)).point(lambda p: p * opacity))
+    opacity = (.20 if strength else .12) if strength >= 0 else .04
+    glow.putalpha(alpha.filter(ImageFilter.GaussianBlur(5)).point(lambda p: p * opacity))
     return Image.alpha_composite(glow, body)
 
 
@@ -155,4 +154,5 @@ def sprite(drum_class, strength, width, height, shear):
             (1, -shift / texture.height, shift / 2, 0, 1, 0),
             Image.Resampling.BILINEAR
         )
-    return texture.resize((width, height), Image.Resampling.BILINEAR)
+    filtering = Image.Resampling.BILINEAR if drum_class == "BP_Kick_C" else Image.Resampling.LANCZOS
+    return texture.resize((width, height), filtering)

@@ -2,6 +2,8 @@
 
 from array import array
 from ctypes import c_void_p
+from functools import lru_cache
+from math import atan2, cos, exp, hypot, sin, tau
 
 from OpenGL import GL
 from OpenGL.GL.shaders import compileProgram, compileShader
@@ -9,20 +11,45 @@ from OpenGL.Tk import GLFrame
 from PIL import ImageColor
 
 from .highway import BACKGROUND
-from .notes import note_texture
+from .notes import note_texture, style
 
 
 SPAWN_DURATION = .1  # seconds of chart time, including after a seek
+SHINE_PERIOD = 1.25  # seconds per turn
+
+
+@lru_cache(maxsize=4)
+def _shine_map(width, height):
+    """Bake a broken crescent once. The shader rotates it over the fixed note faces."""
+    pixels = bytearray()
+    for j in range(height):
+        y = (j + .5) / height * 3 - 1.5
+        for i in range(width):
+            x = (i + .5) / width * 3 - 1.5
+            r, angle = hypot(x, y), atan2(y, x)
+            arc = .5 + .5 * sin(angle + 3 * (r - .8))
+            ripple = .07 * sin(3 * angle + 10 * r) + .035 * cos(7 * angle + 17 * r)
+            band = exp(-((r - .80 + ripple) / .25) ** 2)
+            curl = exp(-((r - .49 + ripple) / .085) ** 2)
+            streak = .5 + .5 * sin(30 * (r + ripple) + 4 * angle)
+            light = (.10 + arc ** 3) * band + .55 * arc * curl
+            light *= .72 + .48 * streak
+            pixels.extend((min(255, round(255 * light)), 0, 0, 255))
+    return bytes(pixels)
+
 
 # Each instance is a centered rectangle and four material parameters.
-# Layer -2 is a solid bar, -1 samples the road, 0 and up select note textures.
-# For textures, y is lane shear, z is texture height and w is the kick edge slope.
+# Layer -2 is a solid bar, -1 samples the road, 0 holds the shared shine map.
+# For notes, y is lane shear, z is texture height, w is -1 for cymbals,
+# 0 for pads or the positive edge slope for kicks.
 _VERTEX = """
 #version 330 core
 layout(location = 0) in vec4 rect;
 layout(location = 1) in vec4 material;
 uniform vec2 size;
+uniform vec2 rotation;
 out vec2 uv;
+out vec2 shineUV;
 flat out vec4 params;
 flat out vec2 dimensions;
 
@@ -42,6 +69,10 @@ void main() {
     uv = (kick || material.x == -2.0) ? offset : corner;
     if (material.x == -1.0)
         uv = pixel / size;
+    // Rotate only the lighting. Flatten the arc across the front of a pad.
+    vec2 face = (corner - 0.5) * vec2(2.57, material.w < 0.0 ? 2.67 : 1.90);
+    face.y += 0.14;
+    shineUV = 0.5 + mat2(rotation, -rotation.y, rotation.x) * face / 3.0;
     params = material;
     dimensions = rect.zw;
 }
@@ -52,6 +83,7 @@ _FRAGMENT = """
 uniform sampler2D road;
 uniform sampler2DArray notes;
 in vec2 uv;
+in vec2 shineUV;
 flat in vec4 params;
 flat in vec2 dimensions;
 out vec4 color;
@@ -75,6 +107,11 @@ void main() {
         color = textureLod(notes, coord, 0.0) * alpha;
     } else {
         color = texture(notes, vec3(uv.x, uv.y * params.z, params.x));
+        float light = texture(notes, vec3(shineUV, 0.0)).r;
+        // Keep highlights inside the premultiplied silhouette, including hollow ghosts.
+        float shine = params.w < 0.0 ? 0.43 : 0.33;
+        color.rgb += (color.a - 0.48 * color.rgb) * (shine * light);
+        color.rgb = min(color.rgb, vec3(color.a));
     }
 }
 """
@@ -116,6 +153,7 @@ class GLHighway(GLFrame):
                                  validate=False)
         GL.glUseProgram(program)
         self.size_uniform = GL.glGetUniformLocation(program, "size")
+        self.rotation_uniform = GL.glGetUniformLocation(program, "rotation")
         GL.glUniform1i(GL.glGetUniformLocation(program, "road"), 0)
         GL.glUniform1i(GL.glGetUniformLocation(program, "notes"), 1)
         GL.glBindVertexArray(GL.glGenVertexArrays(1))
@@ -155,16 +193,19 @@ class GLHighway(GLFrame):
             textures["BP_Kick_C", 0] = note_texture("BP_Kick_C", 0)
             width = max(t.width for t in textures.values())
             height = max(t.height for t in textures.values())
-            pixels = bytearray(width * height * 4 * len(textures))
+            layers = 1 + len(textures)
+            pixels = bytearray(width * height * 4 * layers)
+            pixels[:width * height * 4] = _shine_map(width, height)
             self.layers.clear()
-            for i, (key, image) in enumerate(textures.items()):
+            for i, (key, image) in enumerate(textures.items(), start=1):
                 offset = i * width * height * 4
                 data = image.convert("RGBa").tobytes()
                 pixels[offset:offset + len(data)] = data
-                self.layers[key] = (i, image.height / height)
+                cymbal, _ = style(key[0])
+                self.layers[key] = (i, image.height / height, -int(cymbal))
             GL.glActiveTexture(GL.GL_TEXTURE1)
             GL.glTexImage3D(GL.GL_TEXTURE_2D_ARRAY, 0, GL.GL_RGBA8, width, height,
-                            len(textures), 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(pixels))
+                            layers, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(pixels))
             GL.glGenerateMipmap(GL.GL_TEXTURE_2D_ARRAY)
         self.uploaded = road
 
@@ -176,6 +217,8 @@ class GLHighway(GLFrame):
         w, h = self.road.size
         GL.glViewport((self.winfo_width() - w) // 2, (self.winfo_height() - h) // 2, w, h)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+        angle = tau * self.position / SHINE_PERIOD
+        GL.glUniform2f(self.rotation_uniform, cos(angle), sin(angle))
         self.quads = array("f", (w / 2, h / 2, w, h, -1, 0, 0, 0))
         self.road.paint(self.position, self, spawn_duration=SPAWN_DURATION)
         # Only send instance data during playback. No frame readback through Tk.
@@ -191,9 +234,9 @@ class GLHighway(GLFrame):
         self.quads.extend((self.road.center, top + strip.height / 2, *strip.size, -1, 0, 0, 0))
 
     def kick(self, y, half_width, height, slope):
-        layer, scale = self.layers["BP_Kick_C", 0]
+        layer, scale, _ = self.layers["BP_Kick_C", 0]
         self.quads.extend((self.road.center, y, 2 * half_width, height, layer, 0, scale, slope))
 
     def note(self, x, y, width, height, slope, drum, strength):
-        layer, scale = self.layers[drum, strength]
-        self.quads.extend((x, y, width, height, layer, slope, scale, 0))
+        layer, scale, shape = self.layers[drum, strength]
+        self.quads.extend((x, y, width, height, layer, slope, scale, shape))

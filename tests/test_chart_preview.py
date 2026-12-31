@@ -319,6 +319,36 @@ class PreviewWidgetTests(unittest.TestCase):
                 self.assertAlmostEqual(right - left, (x1 - x0) * fraction, delta=2)
                 self.assertAlmostEqual(bottom - top, (y1 - y0) * fraction, delta=2)
 
+    def test_only_gl_lane_notes_animate_when_projection_is_held_fixed(self):
+        view, read_frame = self._gl_preview()
+        times = (.125, .375, .625)
+
+        def frames(shift):
+            # Shift the chart by whole beats to hold the grid and every note still.
+            data = chart()
+            data["events"] = [
+                {"time": shift + dt, "name": piece["name"], "vel": velocity}
+                for dt, velocity in zip(times, (20, 100, 127)) for piece in (KIT[0], KIT[2])
+            ]
+            data["events"].append({"time": shift + .875, "name": KIT[1]["name"]})
+            view.road = Highway(Timeline(data), 640, 360)
+            return read_frame(shift), view.road.frame(shift)
+
+        first, static = frames(0)
+        second, later = frames(.5)
+        self.assertEqual(static, later)
+        self.assertEqual(frames(0)[0], first)
+        diff = ImageChops.difference(first, second)
+        road = view.road
+        for dt in times:
+            y, unit = road.project(dt)
+            for offset in (-.5, .5):
+                x = road.center + offset * unit
+                face = diff.crop((x - .4 * unit, y - 15, x + .4 * unit, y + 15))
+                self.assertIsNotNone(face.getbbox())
+        kick_y, _ = road.project(.875)
+        self.assertIsNone(diff.crop((0, kick_y - 10, diff.width, kick_y + 10)).getbbox())
+
     def test_gl_matches_software_through_seek_resize_and_kit_change(self):
         view, read_frame = self._gl_preview()
 
