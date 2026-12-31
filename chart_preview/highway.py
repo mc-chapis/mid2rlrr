@@ -56,7 +56,7 @@ class Highway:
         line_width = max(1, round(.023 * unit))
         # The lane boundaries run through the centers of the strokes. Measure
         # the inner half of the slanted outer stroke along a horizontal row.
-        self.kick_inset = line_width * hypot(1, self.edge_slope) / (2 * aa)
+        self.border_inset = line_width * hypot(1, self.edge_slope) / (2 * aa)
         for lane in range(self.count + 1):
             offset = lane - self.count / 2
             x0, x1 = cx + offset * far, cx + offset * near
@@ -99,6 +99,12 @@ class Highway:
         self.paint(now, painter)
         return painter.image
 
+    def _bar(self, painter, y, unit, height, *, gray=None, scale=1):
+        """Fit both beatlines and kicks to the inside of the outer lane strokes."""
+        half_width = unit * self.count / 2 - self.border_inset
+        if half_width > 0 and scale > 0:
+            painter.bar(y, half_width * scale, height * scale, self.edge_slope * scale, gray)
+
     def paint(self, now, painter, *, spawn_duration=0):
         """Project in floating point so the GPU can move notes by subpixel amounts."""
         end = now + LOOKAHEAD
@@ -106,9 +112,9 @@ class Highway:
             y, unit = self.project(instant - now)
             thickness = unit * unit / self.unit
             if quarter:
-                painter.bar(y, unit * self.count, max(1, thickness * .041), (117, 117, 117))
+                self._bar(painter, y, unit, max(1, thickness * .041), gray=117)
             else:
-                painter.bar(y, unit * self.count, max(.6, thickness * .022), (84, 84, 84))
+                self._bar(painter, y, unit, max(.6, thickness * .022), gray=84)
         painter.strike_strip()
         # Draw kicks first. Both painters draw shadows as they receive notes
         # and defer the faces so no shadow ever covers another note.
@@ -118,9 +124,7 @@ class Highway:
             depth = unit * unit / self.unit
             scale = min(1, (end - hit.time) / spawn_duration) if spawn_duration else 1
             if hit.lane is None:
-                half_width = unit * self.count / 2 - self.kick_inset
-                if half_width > 0:
-                    painter.kick(y, half_width * scale, .18 * depth * scale, self.edge_slope * scale)
+                self._bar(painter, y, unit, .18 * depth, scale=scale)
                 continue
             offset = hit.lane + .5 - self.count / 2
             x = self.center + offset * unit
@@ -136,35 +140,29 @@ class _PillowFrame:
     def __init__(self, road):
         self.road = road
         self.image = road.base.copy()
-        self.draw = ImageDraw.Draw(self.image, "RGBA")
         self.faces = []
-
-    def bar(self, y, width, thickness, color):
-        center = self.road.center
-        for row in range(floor(y - thickness / 2), ceil(y + thickness / 2)):
-            coverage = min(row + 1, y + thickness / 2) - max(row, y - thickness / 2)
-            self.draw.line((center - width / 2, row, center + width / 2, row),
-                           (*color, round(255 * coverage)))
 
     def strike_strip(self):
         strip, top = self.road.targets
         self.image.paste(strip, (0, top))
 
-    def kick(self, y, half_width, height, slope):
+    def bar(self, y, half_width, height, slope, gray):
         center = self.road.center
         top, bottom = y - height / 2, y + height / 2
         for row in range(floor(top), ceil(bottom)):
             half = half_width + (row + .5 - y) * slope
+            if half <= 0:
+                continue
             left, right = floor(center - half), ceil(center + half)
             width = right - left
-            face = sprite("BP_Kick_C", 0, width, 1, 0)
+            face = sprite("BP_Kick_C", 0, width, 1, 0) if gray is None else (gray,) * 3
             coverage = min(row + 1, bottom) - max(row, top)
-            mask = Image.new("L", face.size, round(255 * coverage))
+            mask = Image.new("L", (width, 1), round(255 * coverage))
             # Both ends cover the same fraction of their pixel by symmetry.
             edge = round(255 * coverage * min(center + half - (right - 1), 2 * half))
             mask.putpixel((0, 0), edge)
             mask.putpixel((width - 1, 0), edge)
-            self.image.paste(face, (left, row), mask)
+            self.image.paste(face, (left, row, right, row + 1), mask)
 
     def note(self, x, y, width, height, slope, drum, strength):
         width, height = max(1, round(width)), max(1, round(height))

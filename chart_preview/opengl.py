@@ -39,10 +39,9 @@ def _shine_map(width, height):
 
 
 # Each instance is a centered rectangle and four material parameters.
-# Layer -2 is a solid bar, -1 samples the road, 0 holds the shared shine map.
-# For notes, y is lane shear, z is texture height (negative for unlit shadows)
-# and w is zero for cymbals,
-# negative vertical stretch for pads or the positive edge slope for kicks.
+# Layer -2 is a beatline (y = gray), -1 samples the road, 0 holds the shine map.
+# For notes, y is lane shear and z is texture height (negative for unlit shadows).
+# w is zero for cymbals, negative stretch for pads or positive edge slope for bars.
 _VERTEX = """
 #version 330 core
 layout(location = 0) in vec4 rect;
@@ -57,17 +56,17 @@ flat out vec2 dimensions;
 void main() {
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
     vec2 extent = rect.zw;
-    bool kick = material.x >= 0.0 && material.w > 0.0;
-    if (material.x == -2.0 || kick)
+    bool bar = material.w > 0.0;
+    if (bar)
         extent.y += 2.0;  // room for fractional coverage at both edges
     vec2 offset = (corner - 0.5) * extent;
-    if (kick)
+    if (bar)
         offset.x += (2.0 * corner.x - 1.0) * (offset.y * material.w + 1.0);
     else if (material.x >= 0.0)
         offset.x += offset.y * material.y;
     vec2 pixel = rect.xy + offset;
     gl_Position = vec4((pixel / size * 2.0 - 1.0) * vec2(1, -1), 0, 1);
-    uv = (kick || material.x == -2.0) ? offset : corner;
+    uv = bar ? offset : corner;
     if (material.x == -1.0)
         uv = pixel / size;
     // Rotate only the lighting. Flatten the arc across the front of a pad.
@@ -99,18 +98,19 @@ float coverage(float distanceFromCenter, float width) {
 }
 
 void main() {
-    if (params.x == -2.0) {
-        float alpha = coverage(uv.y, dimensions.y);
-        color = vec4(params.yzw / 255.0, 1.0) * alpha;
-    } else if (params.x == -1.0) {
+    if (params.x == -1.0) {
         color = texture(road, uv);
     } else if (params.w > 0.0) {
         // Measure width at this scanline so both sides follow the outer lanes.
         float width = dimensions.x + 2.0 * uv.y * params.w;
         float alpha = coverage(uv.x, width) * coverage(uv.y, dimensions.y);
-        vec3 coord = vec3(0.5 + uv.x / width, 0.5 * params.z, params.x);
-        // The gradient occupies one row. Mipmaps would mix in transparent padding.
-        color = textureLod(notes, coord, 0.0) * alpha;
+        if (params.x == -2.0) {
+            color = vec4(params.yyy / 255.0, 1.0) * alpha;
+        } else {
+            // The kick gradient occupies one row. Mipmaps would mix in transparent padding.
+            vec3 coord = vec3(0.5 + uv.x / width, 0.5 * params.z, params.x);
+            color = textureLod(notes, coord, 0.0) * alpha;
+        }
     } else if (params.z < 0.0) {
         color = texture(notes, vec3(uv.x, uv.y * -params.z, params.x));
     } else {
@@ -252,16 +252,17 @@ class GLHighway(GLFrame):
         GL.glBufferData(GL.GL_ARRAY_BUFFER, len(data), data, GL.GL_STREAM_DRAW)
         GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, len(self.quads) // 8)
 
-    def bar(self, y, width, thickness, color):
-        self.quads.extend((self.road.center, y, width, thickness, -2, *color))
+    def bar(self, y, half_width, height, slope, gray):
+        if gray is None:
+            layer, scale, _, _ = self.layers["BP_Kick_C", 0]
+            gray = 0
+        else:
+            layer, scale = -2, 0
+        self.quads.extend((self.road.center, y, 2 * half_width, height, layer, gray, scale, slope))
 
     def strike_strip(self):
         strip, top = self.road.targets
         self.quads.extend((self.road.center, top + strip.height / 2, *strip.size, -1, 0, 0, 0))
-
-    def kick(self, y, half_width, height, slope):
-        layer, scale, _, _ = self.layers["BP_Kick_C", 0]
-        self.quads.extend((self.road.center, y, 2 * half_width, height, layer, 0, scale, slope))
 
     def note(self, x, y, width, height, slope, drum, strength):
         layer, scale, shape, shadow = self.layers[drum, strength]

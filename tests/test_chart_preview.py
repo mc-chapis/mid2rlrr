@@ -296,13 +296,36 @@ class RenderTests(unittest.TestCase):
                 # The gray border stays intact, with blue immediately inside it.
                 point = (math.floor(edge), row)
                 self.assertEqual(frame.getpixel(point), road.base.getpixel(point))
-                inside = math.floor(edge - side * (road.kick_inset + 1))
+                inside = math.floor(edge - side * (road.border_inset + 1))
                 r, g, b = frame.getpixel((inside, row))
                 self.assertGreater(b - r, 50)
             # Outside the face, the original lane should be untouched.
             outside = math.floor(y - .09 * depth) - 1 if direction < 0 else math.ceil(y + .09 * depth)
             point = (round(road.center + .5 * unit), outside)
             self.assertEqual(frame.getpixel(point), road.base.getpixel(point))
+
+    def test_both_beatlines_follow_the_inside_of_each_border(self):
+        road = wide_kick_road(1920, 1080)
+        frame = road.frame(0)
+        for time, gray, weight in ((.5, 117, .041), (.25, 84, .022)):
+            y, unit = road.project(time)
+            height = weight * unit * unit / road.unit
+            top, bottom = y - height / 2, y + height / 2
+            for row in range(math.floor(top), math.ceil(bottom)):
+                pitch = unit + (row + .5 - y) * road.slope
+                coverage = min(row + 1, bottom) - max(row, top)
+                for side in (-1, 1):
+                    edge = road.center + side * pitch * road.count / 2
+                    border = (math.floor(edge), row)
+                    self.assertEqual(frame.getpixel(border), road.base.getpixel(border))
+                    # The last pixel of each scanline follows the slant, including
+                    # fractional coverage where the beatline meets the border.
+                    end = edge - side * road.border_inset
+                    x = math.floor(end)
+                    fraction = end - x if side > 0 else x + 1 - end
+                    base = road.base.getpixel((x, row))[0]
+                    expected = base + (gray - base) * fraction * coverage
+                    self.assertAlmostEqual(frame.getpixel((x, row))[0], expected, delta=1)
 
 
 class PreviewWidgetTests(unittest.TestCase):
@@ -481,16 +504,19 @@ class PreviewWidgetTests(unittest.TestCase):
         self.assertEqual(view.road.timeline.lanes, [])
         compare(.5)
 
-    def test_gl_kick_matches_software_across_both_sloped_edges(self):
+    def test_gl_kick_and_beatlines_match_software_across_both_sloped_edges(self):
         self.root.geometry("1100x540")
         view, read_frame = self._gl_preview()
         road = view.road = wide_kick_road()
-        y, unit = road.project(.37)
         diff = ImageChops.difference(read_frame(0), road.frame(0))
-        for side in (-1, 1):
-            x = round(road.center + side * unit * road.count / 2)
-            edge = diff.crop((x - 5, round(y) - 10, x + 5, round(y) + 10))
-            self.assertLess(max(ImageStat.Stat(edge).mean), 2)
+        for time in (.37, .5, .25):
+            y, unit = road.project(time)
+            for side in (-1, 1):
+                x = round(road.center + side * unit * road.count / 2)
+                edge = diff.crop((x - 5, round(y) - 10, x + 5, round(y) + 10))
+                self.assertLess(max(ImageStat.Stat(edge).mean), 2)
+                if time != .37:
+                    self.assertLessEqual(max(high for _, high in edge.getextrema()), 1)
 
 
 class PlaybackVolumeTests(unittest.TestCase):
