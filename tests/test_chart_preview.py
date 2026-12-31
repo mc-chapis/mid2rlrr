@@ -127,17 +127,23 @@ class RenderTests(unittest.TestCase):
     def test_software_shadow_order(self):
         check_shadow_order(self, lambda road: road.frame(0))
 
-    def test_shadows_stay_outside_note_silhouettes(self):
+    def test_shadows_back_the_outer_bevel_but_leave_ghost_openings_clear(self):
         for drum in ("BP_HiHat_C", "BP_Snare_C"):
             for strength in (-1, 0, 1):
                 with self.subTest(drum=drum, strength=strength):
                     alpha = note_texture(drum, strength).getchannel("A")
-                    inside = alpha.point(lambda a: 255 if a else 0)
-                    if strength == -1:
-                        ImageDraw.floodfill(inside, (alpha.width // 2, alpha.height // 2), 255)
                     shadow = notes.shadow_mask(style(drum)[0], strength)
-                    self.assertIsNotNone(shadow.getbbox())
-                    self.assertIsNone(ImageChops.multiply(inside, shadow).getbbox())
+                    x, y = alpha.width // 2, alpha.height // 2
+                    left, _, right, _ = alpha.crop((0, y, alpha.width, y + 1)).getbbox()
+                    for edge in (left, right - 1):
+                        self.assertGreater(shadow.getpixel((edge, y)), 0)
+                    self.assertEqual(shadow.getpixel((x, y)), 0)
+                    if strength == -1:
+                        ring = alpha.point(lambda a: 255 if a else 0)
+                        filled = ring.copy()
+                        ImageDraw.floodfill(filled, (x, y), 255)
+                        opening = ImageChops.subtract(filled, ring)
+                        self.assertIsNone(ImageChops.multiply(opening, shadow).getbbox())
 
     def test_strike_pads_shade_toward_the_sides(self):
         road = Highway(Timeline(chart()), 800, 600)

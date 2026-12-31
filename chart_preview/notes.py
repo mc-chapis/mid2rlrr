@@ -173,12 +173,15 @@ def _surface(cymbal, strength):
     footprint.paste(alpha, (0, 4))
     footprint = footprint.filter(ImageFilter.GaussianBlur(blur))
     shadow = footprint.point(lambda p: min(max_opacity, max(0, p - 5) * intensity))
-    # Clip after blurring. Each silhouette spans one interval per row, so
-    # clearing between the outer edges also clears the holes in ghost notes.
+    # Fill the silhouette across ghost openings. Leave a little shadow under
+    # the translucent bevel and its filter footprint so the kick can't peek through.
+    silhouette = Image.new("L", size)
     for row in range(alpha.height):
         bounds = alpha.crop((0, row, alpha.width, row + 1)).getbbox()
         if bounds:
-            shadow.paste(0, (bounds[0], row, bounds[2], row + 1))
+            silhouette.paste(255, (bounds[0], row, bounds[2], row + 1))
+    inset = 3  # texture pixels, before perspective scaling
+    shadow.paste(0, mask=silhouette.filter(ImageFilter.MinFilter(2 * inset + 1)))
     return Image.frombytes("L", size, bytes(shades)), alpha, shadow
 
 
