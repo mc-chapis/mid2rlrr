@@ -173,6 +173,12 @@ def _surface(cymbal, strength):
     footprint.paste(alpha, (0, 4))
     footprint = footprint.filter(ImageFilter.GaussianBlur(blur))
     shadow = footprint.point(lambda p: min(max_opacity, max(0, p - 5) * intensity))
+    # Clip after blurring. Each silhouette spans one interval per row, so
+    # clearing between the outer edges also clears the holes in ghost notes.
+    for row in range(alpha.height):
+        bounds = alpha.crop((0, row, alpha.width, row + 1)).getbbox()
+        if bounds:
+            shadow.paste(0, (bounds[0], row, bounds[2], row + 1))
     return Image.frombytes("L", size, bytes(shades)), alpha, shadow
 
 

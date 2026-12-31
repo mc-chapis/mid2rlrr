@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 from chart_preview import notes
 from chart_preview.audio import FRAMES, RATE, Playback, _decoder
@@ -126,6 +126,18 @@ class TimelineTests(unittest.TestCase):
 class RenderTests(unittest.TestCase):
     def test_software_shadow_order(self):
         check_shadow_order(self, lambda road: road.frame(0))
+
+    def test_shadows_stay_outside_note_silhouettes(self):
+        for drum in ("BP_HiHat_C", "BP_Snare_C"):
+            for strength in (-1, 0, 1):
+                with self.subTest(drum=drum, strength=strength):
+                    alpha = note_texture(drum, strength).getchannel("A")
+                    inside = alpha.point(lambda a: 255 if a else 0)
+                    if strength == -1:
+                        ImageDraw.floodfill(inside, (alpha.width // 2, alpha.height // 2), 255)
+                    shadow = notes.shadow_mask(style(drum)[0], strength)
+                    self.assertIsNotNone(shadow.getbbox())
+                    self.assertIsNone(ImageChops.multiply(inside, shadow).getbbox())
 
     def test_strike_pads_shade_toward_the_sides(self):
         road = Highway(Timeline(chart()), 800, 600)
