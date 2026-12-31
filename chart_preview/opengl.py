@@ -11,7 +11,7 @@ from OpenGL.Tk import GLFrame
 from PIL import ImageColor
 
 from .highway import BACKGROUND
-from .notes import note_texture, style
+from .notes import note_texture, pad_stretch, style
 
 
 SPAWN_DURATION = .1  # seconds of chart time, including after a seek
@@ -40,8 +40,8 @@ def _shine_map(width, height):
 
 # Each instance is a centered rectangle and four material parameters.
 # Layer -2 is a solid bar, -1 samples the road, 0 holds the shared shine map.
-# For notes, y is lane shear, z is texture height, w is -1 for cymbals,
-# 0 for pads or the positive edge slope for kicks.
+# For notes, y is lane shear, z is texture height and w is zero for cymbals,
+# negative vertical stretch for pads or the positive edge slope for kicks.
 _VERTEX = """
 #version 330 core
 layout(location = 0) in vec4 rect;
@@ -70,7 +70,12 @@ void main() {
     if (material.x == -1.0)
         uv = pixel / size;
     // Rotate only the lighting. Flatten the arc across the front of a pad.
-    vec2 face = (corner - 0.5) * vec2(2.57, material.w < 0.0 ? 2.67 : 1.90);
+    vec2 face = (corner - 0.5) * vec2(2.57, 2.67);
+    if (material.w < 0.0) {
+        // Match the pad texture's compression about its back edge.
+        float y = (corner.y * 62.0 - 12.0) * -material.w - 19.0;
+        face.y = y * (1.90 / 62.0);
+    }
     face.y += 0.14;
     shineUV = 0.5 + mat2(rotation, -rotation.y, rotation.x) * face / 3.0;
     params = material;
@@ -108,8 +113,11 @@ void main() {
     } else {
         color = texture(notes, vec3(uv.x, uv.y * params.z, params.x));
         float light = texture(notes, vec3(shineUV, 0.0)).r;
+        // The shadow underneath each note is matte, even inside a ghost ring.
+        float peak = max(color.r, max(color.g, color.b));
+        light *= clamp(6.0 * (peak - 0.15 * color.a), 0.0, 1.0);
         // Keep highlights inside the premultiplied silhouette, including hollow ghosts.
-        float shine = params.w < 0.0 ? 0.43 : 0.33;
+        float shine = params.w < 0.0 ? 0.33 : 0.43;
         color.rgb += (color.a - 0.48 * color.rgb) * (shine * light);
         color.rgb = min(color.rgb, vec3(color.a));
     }
@@ -201,8 +209,9 @@ class GLHighway(GLFrame):
                 offset = i * width * height * 4
                 data = image.convert("RGBa").tobytes()
                 pixels[offset:offset + len(data)] = data
-                cymbal, _ = style(key[0])
-                self.layers[key] = (i, image.height / height, -int(cymbal))
+                drum, strength = key
+                cymbal, _ = style(drum)
+                self.layers[key] = (i, image.height / height, 0 if cymbal else -pad_stretch(strength))
             GL.glActiveTexture(GL.GL_TEXTURE1)
             GL.glTexImage3D(GL.GL_TEXTURE_2D_ARRAY, 0, GL.GL_RGBA8, width, height,
                             layers, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(pixels))

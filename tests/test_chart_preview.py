@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageChops, ImageStat
 
+from chart_preview import notes
 from chart_preview.audio import FRAMES, RATE, Playback, _decoder
 from chart_preview.highway import Highway, LOOKAHEAD
 from chart_preview.notes import note_texture, style
@@ -131,6 +132,63 @@ class RenderTests(unittest.TestCase):
             x, y = 25, 12
             self.assertLess(note.getpixel((x, y))[3], 128)
             self.assertGreater(pair.getpixel((x, y))[1], 50)
+
+    def test_ghost_openings_and_receding_inner_wall(self):
+        for drum in ("BP_HiHat_C", "BP_Snare_C"):
+            ghost = note_texture(drum, -1)
+            center = (ghost.width // 2, ghost.height // 2)
+            self.assertEqual(ghost.getpixel(center)[3], 0)
+            for strength in (0, 1):
+                self.assertEqual(note_texture(drum, strength).getpixel(center)[3], 255)
+
+        ring = note_texture("BP_HiHat_C", -1)
+        column = [ring.getpixel((ring.width // 2, y))[3] > 200 for y in range(ring.height)]
+        far, near = sum(column[:ring.height // 2]), sum(column[ring.height // 2:])
+        self.assertGreater(far, near)
+        self.assertGreater(near, 0)
+
+    def test_pad_has_rounded_corners_and_a_shaded_front_wall(self):
+        for strength in (0, 1):
+            pad = note_texture("BP_Snare_C", strength)
+            x, y = pad.width // 2, pad.height // 2
+            self.assertLess(pad.getpixel((x - 53, y - 17))[3], pad.getpixel((x, y - 17))[3])
+            lip = pad.getpixel((x, y + 12))
+            front = pad.getpixel((x, y + 17))
+            self.assertEqual(front[3], 255)
+            self.assertLess(front[0], lip[0])
+
+    def test_ghost_pad_has_straight_sides_and_vertical_bevel(self):
+        for width, depth in ((56, 17), (48, 13)):
+            def sample(x, y):
+                return notes._ghost_pad(x, y, width=width, depth=depth, wall=7)
+
+            back, front = -2 - depth, -2 + depth
+            for y in (back + 1, 0, front - 3):
+                self.assertEqual(sample(width - 1, y)[1], 255)
+                self.assertEqual(sample(width + 1, y)[1], 0)
+            self.assertEqual(sample(0, back - 1)[1], 0)
+            self.assertEqual(sample(0, front - 7)[1], 0)
+            self.assertGreater(sample(0, front - 3)[0], sample(0, front + 3)[0])
+            self.assertEqual(sample(0, front + 7)[1], 0)
+
+    def test_taller_pad_walls_keep_their_shading_and_fit_the_sprite(self):
+        self.addCleanup(notes._surface.cache_clear)
+        self.addCleanup(note_texture.cache_clear)
+        ghost = note_texture("BP_Snare_C", -1)
+        heights = []
+        for wall in (7, 20, 40):
+            with patch.object(notes, "PAD_WALL", wall):
+                notes._surface.cache_clear()
+                note_texture.cache_clear()
+                pad = note_texture("BP_Snare_C", 0)
+                self.assertEqual(note_texture("BP_Snare_C", -1), ghost)
+            self.assertEqual(pad.size, (144, 62))
+            # The front wall is darker than the face but still visibly red.
+            column = [pad.getpixel((pad.width // 2, y)) for y in range(pad.height)]
+            heights.append(sum(80 < r < 200 and a > 200 for r, _, _, a in column))
+            self.assertEqual(column[-1][3], 0)
+        self.assertLess(heights[0], heights[1])
+        self.assertLess(heights[1], heights[2])
 
     def test_shapes_and_projection(self):
         self.assertTrue(style("BP_HiHat_C")[0])

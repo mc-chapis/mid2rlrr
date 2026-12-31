@@ -1,9 +1,21 @@
 """Procedural, cached note textures. The palette gives the pad, lit face and rim colors."""
 
 from functools import lru_cache
-from math import cos, exp, hypot, pi, sin
+from math import cos, exp, hypot, pi
 
 from PIL import Image, ImageColor, ImageFilter
+
+
+# Front wall height relative to a 34-texel top face. Larger values trade
+# some of the top face for more wall without changing the sprite size.
+PAD_WALL = 11
+
+
+def pad_stretch(strength):
+    if strength == -1:
+        return 1  # Ghosts have their own profile, independent of PAD_WALL.
+    # Fit the profile between y=-19 and y=22, leaving room for the shadow.
+    return max(1, (34 + PAD_WALL) / 41)
 
 
 # Ordered by the lanes in the two reference recordings.
@@ -67,45 +79,99 @@ def strike_pad(drum_class):
     return image
 
 
+def _cymbal(x, y, strength):
+    x, y = x / 56, y / 36
+    r = hypot(x, y)
+    if r > 1:
+        return 0, 0
+    # Soften the silhouette over one texel, including the inside of a ring.
+    coverage = min(1, 40 * (1 - r))
+    if strength == -1:
+        # The lower opening is closer to the viewer, revealing the far inner wall.
+        inner = hypot(x, y - .065) - .79
+        if inner < 0:
+            return 0, 0
+        level = 30 + 17 * y + 27 * inner / (1 - r + inner)
+        level += 42 * exp(-((r - .96) / .04) ** 2) * max(0, -y)
+        return level, round(255 * min(coverage, 40 * inner))
+
+    # Project the apex toward the back. Reflect light in fans down the cone,
+    # falling off at the bell and meeting a narrow glint around the outer rim.
+    slope_y = y + .24 * (1 - r)
+    radius = hypot(x, slope_y)
+    facing = (-.82 * x - .57 * slope_y) / max(.10, radius)
+    level = 42 + 70 * radius ** 2 + 11 * slope_y + 12 * facing + 23 * facing ** 6
+    level += 33 * exp(-(radius / .12) ** 2)
+    level += 32 * exp(-((radius - .75) / .12) ** 2)
+    level += 46 * exp(-((r - .97) / .045) ** 2)
+    return level + strength * (26 + 49 * radius ** 2), round(255 * coverage)
+
+
+def _ghost_pad(x, y, *, width=52, depth=13, wall=5):
+    """Width and depth are half-extents of the top face, as in _pad."""
+    back, front = -2 - depth, -2 + depth
+    if abs(x) > width or y < back or y >= front + wall:
+        return 0, 0
+    if y > front:
+        return 85 - 50 * (y - front) / wall, 255
+    # Keep the rails straight and move their bevels with the edges.
+    if abs(x) < width - 6 and y < front - 6:
+        return (65, 65) if y < back + 3 else (0, 0)
+    level = 60 + 50 * exp(-((y - (back + 3)) / 4) ** 2)
+    level += 68 * exp(-((y - (front - 3)) / 4) ** 2)
+    return level, 255
+
+
+def _pad(x, y, strength):
+    if strength == -1:
+        return _ghost_pad(x, y)
+    # Distance into the rounded top face and its downward extrusion.
+    width, depth = 58, 19
+    x = abs(x) / (1 + .0015 * min(y, 15))
+    radius = 15
+    corner = max(0, x - (width - radius))
+    dy = abs(y + 2) - (depth - radius)
+    edge = radius - hypot(corner, max(0, dy))
+    silhouette = edge if y < 0 else radius - hypot(corner, max(0, dy - PAD_WALL))
+    if silhouette <= 0:
+        return 0, 0
+    alpha = round(255 * min(1, silhouette / 2))
+    side = (x / width) ** 4
+    if edge < 0:
+        # Shade by fraction of the wall so even a tall wall stays visible.
+        return max(24, 85 + 50 * edge / PAD_WALL - 40 * side), alpha
+
+    level = 132 + 38 * strength - 107 * side
+    level += 43 * exp(-((y - 9 + 18 * (x / width) ** 2) / 5) ** 2)
+    # A narrow reflection rolls around the bevel before it turns down the side.
+    level += 36 * exp(-((edge - 2.5) / 1.4) ** 2) - 32 * max(0, 1 - edge / 2)
+    return max(42, level), alpha
+
+
 @lru_cache(maxsize=6)
 def _surface(cymbal, strength):
     """Shade a unit note once per shape/dynamic, then tint it for each instrument."""
     size = (144, 96 if cymbal else 62)
+    shade = _cymbal if cymbal else _pad
+    stretch = 1 if cymbal else pad_stretch(strength)
     shades, mask = [], []
     for j in range(size[1]):
-        y = (j + 0.5 - size[1] / 2) / (36 if cymbal else 19)
+        y = j + .5 - size[1] / 2
+        if not cymbal:
+            y = (y + 19) * stretch - 19
         for i in range(size[0]):
-            x = (i + 0.5 - size[0] / 2) / 56
-            if cymbal:
-                r = hypot(x, y)
-                if strength == -1:
-                    # A narrow, hollow ring with a darker inner wall.
-                    alpha = 255 if .80 <= r <= 1 else 0
-                    level = 30 + 60 * (r - .8) - 6 * y + 14 * y ** 6
-                else:
-                    # The recessed center sits slightly behind the broad front bevel.
-                    alpha = 255 if r <= 1 else 0
-                    bevel = max(0, hypot(x, y + .14) + .032 * sin(11 * x + 5 * y))
-                    level = 31 + 88 * min(1, bevel ** 2.6) + 10 * y
-                    level += 36 * exp(-((bevel - .72) / .10) ** 2)
-                    level += strength * (26 + 48 * r * r)
-            else:
-                inside = max(abs(x), abs(y)) <= 1
-                if strength == -1:
-                    # A faint back edge closes the frame without filling its center.
-                    alpha = 65 if inside and y < -.86 else 0
-                    if inside and (abs(x) > .89 or y > .56):
-                        alpha = 255
-                    level = 60 + 28 * y + 44 * y ** 4 + 18 * (1 - x * x)
-                else:
-                    # Curved lip, with transparent corners where consecutive notes overlap.
-                    alpha = round(255 * (1 - x ** 8) * (1 - y ** 16)) if inside else 0
-                    level = 128 + 38 * strength - 92 * x ** 4 - 10 * y ** 4
-                    level += 48 * exp(-((y - .64 + 1.12 * x * x) / .28) ** 2)
-                    level = max(80, level)
+            level, alpha = shade(i + .5 - size[0] / 2, y, strength)
             shades.append(max(0, min(255, round(level))))
             mask.append(alpha)
-    return Image.frombytes("L", size, bytes(shades)), Image.frombytes("L", size, bytes(mask))
+    alpha = Image.frombytes("L", size, bytes(mask))
+    # A short, offset shadow grounds the face without darkening the far edge
+    # of the next note when two hits overlap.
+    shadow = Image.new("RGBA", size, "#211d26")
+    footprint = Image.new("L", size)
+    footprint.paste(alpha, (0, 4))
+    footprint = footprint.filter(ImageFilter.GaussianBlur(3 if cymbal else 2))
+    shadow.putalpha(footprint.point(lambda p: min(165, max(0, p - 5) * 3)))
+    return Image.frombytes("L", size, bytes(shades)), alpha, shadow
 
 
 def _kick_face():
@@ -124,7 +190,7 @@ def note_texture(drum_class, strength):
     if drum_class == "BP_Kick_C":
         return _kick_face()
     cymbal, palette = style(drum_class)
-    light, alpha = _surface(cymbal, strength)
+    light, alpha, shadow = _surface(cymbal, strength)
     pad, face, rim = map(ImageColor.getrgb, palette)
     stops = [(8, 7, 13), pad, face, rim, tuple((v + 510) // 3 for v in rim)]
     # Piecewise color ramp, with the saturated pad color around the sides.
@@ -137,10 +203,7 @@ def note_texture(drum_class, strength):
     colored.putpalette(lut)
     body = colored.convert("RGBA")
     body.putalpha(alpha)
-    glow = Image.new("RGBA", light.size, pad)
-    opacity = (.20 if strength else .12) if strength >= 0 else .04
-    glow.putalpha(alpha.filter(ImageFilter.GaussianBlur(5)).point(lambda p: p * opacity))
-    return Image.alpha_composite(glow, body)
+    return Image.alpha_composite(shadow, body)
 
 
 @lru_cache(maxsize=512)
