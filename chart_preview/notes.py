@@ -1,7 +1,7 @@
 """Procedural, cached note textures. The palette gives the pad, lit face and rim colors."""
 
 from functools import lru_cache
-from math import exp, hypot
+from math import cos, exp, hypot, pi
 
 from PIL import Image, ImageColor, ImageFilter
 
@@ -42,6 +42,31 @@ def style(drum_class):
     return cymbal, colors
 
 
+@lru_cache(maxsize=64)
+def strike_pad(drum_class):
+    """The stationary indicators have a dim bevel and a softly lit interior."""
+    cymbal, (pad, _, _) = style(drum_class)
+    rgb = ImageColor.getrgb(pad)
+    size = (96, 72) if cymbal else (180, 52)
+    pixels = []
+    for j in range(size[1]):
+        y = 2 * (j + .5) / size[1] - 1
+        for i in range(size[0]):
+            x = 2 * (i + .5) / size[0] - 1
+            if cymbal:
+                r = hypot(x, y)
+                light = .97 + .06 * exp(-((r - .52) / .2) ** 2) - .46 * r ** 5
+                if r > 1:
+                    pixels.append((0, 0, 0, 0))
+                    continue
+            else:
+                light = .97 - .22 * x ** 4 - .31 * y ** 4
+            pixels.append(tuple(min(255, round(c * light)) for c in rgb) + (255,))
+    image = Image.new("RGBA", size)
+    image.putdata(pixels)
+    return image
+
+
 @lru_cache(maxsize=6)
 def _surface(cymbal, strength):
     """Shade a unit note once per shape/dynamic, then tint it for each instrument."""
@@ -51,6 +76,7 @@ def _surface(cymbal, strength):
         y = (j + 0.5 - size[1] / 2) / (36 if cymbal else 19)
         for i in range(size[0]):
             x = (i + 0.5 - size[0] / 2) / 56
+            alpha = 255
             if cymbal:
                 r = hypot(x, y)
                 # Dark recessed center, bright outer bevel and a crescent along the near edge.
@@ -68,25 +94,29 @@ def _surface(cymbal, strength):
                 if strength == 1:
                     level += 42
                 if strength == -1:
-                    level = 110 + 85 * y if abs(x) > .9 or y > .58 else -1
+                    level = 110 + 85 * y
+                    if abs(x) <= .9 and y <= .58:
+                        alpha = 0
+                else:
+                    # Let the next note show through the bevel instead of
+                    # interpolating the dark corners toward opaque black.
+                    alpha = round(255 * max(0, 1 - abs(x) ** 8) * max(0, 1 - abs(y) ** 8))
+                    level = max(86, level)
             if strength == -1 and cymbal:
                 level = 92 + 37 * y
             shades.append(max(0, min(255, round(level))))
-            mask.append(0 if r > 1 else 235 if level < 0 else 255)
+            mask.append(0 if r > 1 else alpha)
     return Image.frombytes("L", size, bytes(shades)), Image.frombytes("L", size, bytes(mask))
 
 
 def _kick_face():
-    """A soft central highlight with feathered edges over the dark kick bar."""
-    face = Image.new("RGBA", (144, 32))
-    for j in range(face.height):
-        y = 2 * (j + .5) / face.height - 1
-        alpha = round(255 * min(1, (1 - abs(y)) * 8))
-        for i in range(face.width):
-            x = 2 * (i + .5) / face.width - 1
-            light = .90 + .30 * (1 - x * x) * (1 - y * y)
-            rgb = tuple(round(channel * light) for channel in (62, 83, 139))
-            face.putpixel((i, j), (*rgb, alpha))
+    """A horizontal blue gradient, constant through the depth of the kick."""
+    face = Image.new("RGBA", (144, 1))
+    for i in range(face.width):
+        x = 2 * (i + .5) / face.width - 1
+        light = cos(x * pi / 2)
+        face.putpixel((i, 0), (35 + round(33 * light), 50 + round(43 * light),
+                              104 + round(56 * light), 255))
     return face
 
 

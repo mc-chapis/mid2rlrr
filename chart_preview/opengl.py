@@ -12,8 +12,11 @@ from .highway import BACKGROUND
 from .notes import note_texture
 
 
+SPAWN_DURATION = .1  # seconds of chart time, including after a seek
+
 # Each instance is a centered rectangle and four material parameters.
 # Layer -2 is a solid bar, -1 samples the road, 0 and up select note textures.
+# For textures, y is lane shear, z is texture height and w is the kick edge slope.
 _VERTEX = """
 #version 330 core
 layout(location = 0) in vec4 rect;
@@ -21,21 +24,26 @@ layout(location = 1) in vec4 material;
 uniform vec2 size;
 out vec2 uv;
 flat out vec4 params;
-flat out float thickness;
+flat out vec2 dimensions;
 
 void main() {
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
     vec2 extent = rect.zw;
-    if (material.x == -2.0)
+    bool kick = material.x >= 0.0 && material.w > 0.0;
+    if (material.x == -2.0 || kick)
         extent.y += 2.0;  // room for fractional coverage at both edges
     vec2 offset = (corner - 0.5) * extent;
-    if (material.x >= 0.0)
+    if (kick)
+        offset.x += (2.0 * corner.x - 1.0) * (offset.y * material.w + 1.0);
+    else if (material.x >= 0.0)
         offset.x += offset.y * material.y;
     vec2 pixel = rect.xy + offset;
     gl_Position = vec4((pixel / size * 2.0 - 1.0) * vec2(1, -1), 0, 1);
-    uv = material.x == -1.0 ? pixel / size : corner;
+    uv = (kick || material.x == -2.0) ? offset : corner;
+    if (material.x == -1.0)
+        uv = pixel / size;
     params = material;
-    thickness = rect.w;
+    dimensions = rect.zw;
 }
 """
 
@@ -45,16 +53,26 @@ uniform sampler2D road;
 uniform sampler2DArray notes;
 in vec2 uv;
 flat in vec4 params;
-flat in float thickness;
+flat in vec2 dimensions;
 out vec4 color;
+
+float coverage(float distanceFromCenter, float width) {
+    return clamp(0.5 * width + 0.5 - abs(distanceFromCenter), 0.0, min(1.0, width));
+}
 
 void main() {
     if (params.x == -2.0) {
-        float dist = abs(uv.y - 0.5) * (thickness + 2.0);
-        float alpha = clamp(0.5 * thickness + 0.5 - dist, 0.0, min(1.0, thickness));
+        float alpha = coverage(uv.y, dimensions.y);
         color = vec4(params.yzw / 255.0, 1.0) * alpha;
     } else if (params.x == -1.0) {
         color = texture(road, uv);
+    } else if (params.w > 0.0) {
+        // Measure width at this scanline so both sides follow the outer lanes.
+        float width = dimensions.x + 2.0 * uv.y * params.w;
+        float alpha = coverage(uv.x, width) * coverage(uv.y, dimensions.y);
+        vec3 coord = vec3(0.5 + uv.x / width, 0.5 * params.z, params.x);
+        // The gradient occupies one row. Mipmaps would mix in transparent padding.
+        color = textureLod(notes, coord, 0.0) * alpha;
     } else {
         color = texture(notes, vec3(uv.x, uv.y * params.z, params.x));
     }
@@ -159,7 +177,7 @@ class GLHighway(GLFrame):
         GL.glViewport((self.winfo_width() - w) // 2, (self.winfo_height() - h) // 2, w, h)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT)
         self.quads = array("f", (w / 2, h / 2, w, h, -1, 0, 0, 0))
-        self.road.paint(self.position, self)
+        self.road.paint(self.position, self, spawn_duration=SPAWN_DURATION)
         # Only send instance data during playback. No frame readback through Tk.
         data = self.quads.tobytes()
         GL.glBufferData(GL.GL_ARRAY_BUFFER, len(data), data, GL.GL_STREAM_DRAW)
@@ -171,6 +189,10 @@ class GLHighway(GLFrame):
     def strike_strip(self):
         strip, top = self.road.targets
         self.quads.extend((self.road.center, top + strip.height / 2, *strip.size, -1, 0, 0, 0))
+
+    def kick(self, y, half_width, height, slope):
+        layer, scale = self.layers["BP_Kick_C", 0]
+        self.quads.extend((self.road.center, y, 2 * half_width, height, layer, 0, scale, slope))
 
     def note(self, x, y, width, height, slope, drum, strength):
         layer, scale = self.layers[drum, strength]

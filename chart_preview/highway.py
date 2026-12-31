@@ -2,9 +2,9 @@
 
 from math import ceil, floor
 
-from PIL import Image, ImageColor, ImageDraw
+from PIL import Image, ImageDraw
 
-from .notes import sprite, style
+from .notes import sprite, strike_pad, style
 
 
 BACKGROUND = "#14072c"
@@ -64,7 +64,7 @@ class Highway:
                           fill=color, width=max(1, round(.023 * unit)))
         y = self.strike * aa
         depth = unit * STRIKE_DEPTH
-        for extra, color in ((EXTENSION, "#303a87"), (.46, "#211c31")):
+        for extra, color in ((EXTENSION, "#2e3696"), (.46, "#211d26")):
             offset = self.count / 2 + extra
             top = offset * (unit - self.slope * depth)
             bottom = offset * (unit + self.slope * depth)
@@ -73,15 +73,17 @@ class Highway:
         for lane, drum in enumerate(self.timeline.lanes):
             offset = lane + .5 - self.count / 2
             x = cx + offset * unit
-            cymbal, (pad, _, _) = style(drum)
-            radius = unit * (.18 if cymbal else .128)
-            rgb = ImageColor.getrgb(pad)
-            for row in range(ceil(y - radius), floor(y + radius) + 1):
-                v = (row - y) / radius
-                edge = unit * (.25 * (1 - v * v) ** .5 if cymbal else .47)
-                mid = x + offset * self.slope * (row - y)
-                color = tuple(round(channel * (1 - .38 * v ** 4)) for channel in rgb)
-                draw.line((mid - edge, row, mid + edge, row), color)
+            cymbal, _ = style(drum)
+            width = max(1, round(unit * (.5 if cymbal else .94)))
+            height = max(1, round(unit * (.36 if cymbal else .27)))
+            shear = offset * self.slope
+            margin = ceil(abs(shear) * height / 2)
+            pad = strike_pad(drum).resize((width, height), Image.Resampling.BILINEAR)
+            pad = pad.transform(
+                (width + 2 * margin, height), Image.Transform.AFFINE,
+                (1, -shear, shear * height / 2 - margin, 0, 1, 0), Image.Resampling.BILINEAR
+            )
+            road.paste(pad, (round(x - pad.width / 2), round(y - height / 2)), pad)
         road = road.resize(self.size, Image.Resampling.LANCZOS)
         # Keep the fixed strike pads in front of the scrolling grid.
         top, bottom = round(self.strike - .19 * self.unit), ceil(self.strike + .19 * self.unit)
@@ -92,7 +94,7 @@ class Highway:
         self.paint(now, painter)
         return painter.image
 
-    def paint(self, now, painter):
+    def paint(self, now, painter, *, spawn_duration=0):
         """Project in floating point so the GPU can move notes by subpixel amounts."""
         end = now + LOOKAHEAD
         for instant, quarter in self.timeline.grid(now - .14, end):
@@ -103,23 +105,22 @@ class Highway:
             else:
                 painter.bar(y, unit * self.count, max(.6, thickness * .022), (84, 84, 84))
         painter.strike_strip()
-        hits = self.timeline.visible(now, end)
-        for hit in reversed(hits):
-            if hit.lane is None:
-                y, unit = self.project(hit.time - now)
-                depth = unit * unit / self.unit
-                painter.bar(y, unit * self.count, .235 * depth, (17, 23, 42))
-                painter.note(self.center, y, unit * self.count, .18 * depth, 0, "BP_Kick_C", 0)
-        for hit in reversed(hits):
-            if hit.lane is None:
-                continue
+        # Draw kicks behind the lane notes, far to near within each group.
+        hits = reversed(self.timeline.visible(now, end))
+        for hit in sorted(hits, key=lambda hit: hit.lane is not None):
             y, unit = self.project(hit.time - now)
+            depth = unit * unit / self.unit
+            scale = min(1, (end - hit.time) / spawn_duration) if spawn_duration else 1
+            if hit.lane is None:
+                half_lanes = self.count * scale / 2
+                painter.kick(y, unit * half_lanes, .18 * depth * scale, self.slope * half_lanes)
+                continue
             offset = hit.lane + .5 - self.count / 2
             x = self.center + offset * unit
             drum = self.timeline.lanes[hit.lane]
             cymbal, _ = style(drum)
-            width = unit * (.91 if cymbal else 1.04)
-            height = unit * unit / self.unit * (.68 if cymbal else .46)
+            width = unit * scale * (.91 if cymbal else 1.04)
+            height = depth * scale * (.68 if cymbal else .46)
             painter.note(x, y, width, height, offset * self.slope, drum, hit.strength)
 
 
@@ -139,6 +140,22 @@ class _PillowFrame:
     def strike_strip(self):
         strip, top = self.road.targets
         self.image.paste(strip, (0, top))
+
+    def kick(self, y, half_width, height, slope):
+        center = self.road.center
+        top, bottom = y - height / 2, y + height / 2
+        for row in range(floor(top), ceil(bottom)):
+            half = half_width + (row + .5 - y) * slope
+            left, right = floor(center - half), ceil(center + half)
+            width = right - left
+            face = sprite("BP_Kick_C", 0, width, 1, 0)
+            coverage = min(row + 1, bottom) - max(row, top)
+            mask = Image.new("L", face.size, round(255 * coverage))
+            # Both ends cover the same fraction of their pixel by symmetry.
+            edge = round(255 * coverage * min(center + half - (right - 1), 2 * half))
+            mask.putpixel((0, 0), edge)
+            mask.putpixel((width - 1, 0), edge)
+            self.image.paste(face, (left, row), mask)
 
     def note(self, x, y, width, height, slope, drum, strength):
         width, height = round(width), round(height)

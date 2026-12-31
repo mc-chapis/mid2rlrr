@@ -1,4 +1,5 @@
 import json
+import math
 import shutil
 import struct
 import tempfile
@@ -13,7 +14,7 @@ from PIL import Image, ImageChops, ImageStat
 
 from chart_preview.audio import FRAMES, RATE, Playback, _decoder
 from chart_preview.highway import Highway, LOOKAHEAD
-from chart_preview.notes import style
+from chart_preview.notes import note_texture, style
 from chart_preview.tab import ChartPreviewTab
 from chart_preview.timeline import Timeline
 from rlrr_import import load_chart, load_instruments
@@ -38,6 +39,13 @@ def chart():
             for piece in KIT
         ],
     }
+
+
+def wide_kick_road():
+    kit = [{"name": str(i), "class": "BP_Snare_C"} for i in range(12)]
+    events = [{"name": piece["name"], "time": 0} for piece in kit]
+    events.append({"name": KIT[1]["name"], "time": .37})
+    return Highway(Timeline({"instruments": kit + [KIT[1]], "events": events}), 1100, 540)
 
 
 class TimelineTests(unittest.TestCase):
@@ -103,6 +111,27 @@ class TimelineTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
+    def test_strike_pads_shade_toward_the_sides(self):
+        road = Highway(Timeline(chart()), 800, 600)
+        for offset, edge, channel in ((-1, .22, 1), (0, .42, 0)):
+            def sample(dx):
+                x = round(road.center + (offset + dx) * road.unit)
+                return road.base.getpixel((x, round(road.strike)))[channel]
+
+            self.assertGreater(sample(0), sample(-edge) + 15)
+            self.assertGreater(sample(0), sample(edge) + 15)
+
+    def test_overlapping_toms_show_through_the_bevel(self):
+        for strength in (0, 1):
+            note = note_texture("BP_Tom2_C", strength)
+            # Put the front note's upper corners over the other note's bright lip.
+            back = Image.new("RGBA", note.size)
+            back.paste(note, (0, -30))
+            pair = Image.alpha_composite(back, note)
+            x, y = 25, 12
+            self.assertLess(note.getpixel((x, y))[3], 128)
+            self.assertGreater(pair.getpixel((x, y))[1], 50)
+
     def test_shapes_and_projection(self):
         self.assertTrue(style("BP_HiHat_C")[0])
         self.assertTrue(style("BP_Crash13_C")[0])
@@ -160,6 +189,22 @@ class RenderTests(unittest.TestCase):
             frames.append(frame.tobytes())
         self.assertEqual(frames[0], frames[1])
         self.assertEqual(frames[1], frames[2])
+
+    def test_kick_tracks_lane_edges_and_has_no_dark_backing(self):
+        road = wide_kick_road()
+        frame = road.frame(0)
+        y, unit = road.project(.37)
+        depth = unit * unit / road.unit
+        for direction in (-1, 1):
+            row = round(y + direction * .07 * depth)
+            pitch = unit + (row + .5 - y) * road.slope
+            blue = [x for x in range(frame.width) if frame.getpixel((x, row))[2] > 95]
+            self.assertAlmostEqual(min(blue), road.center - pitch * 6, delta=1)
+            self.assertAlmostEqual(max(blue) + 1, road.center + pitch * 6, delta=1)
+            # Outside the face, the original lane should be untouched.
+            outside = math.floor(y - .09 * depth) - 1 if direction < 0 else math.ceil(y + .09 * depth)
+            point = (round(road.center + .5 * unit), outside)
+            self.assertEqual(frame.getpixel(point), road.base.getpixel(point))
 
 
 class PreviewWidgetTests(unittest.TestCase):
@@ -224,7 +269,7 @@ class PreviewWidgetTests(unittest.TestCase):
             tab._pause()
             self.assertEqual(label.cget("text"), "0 FPS")
 
-    def test_gl_matches_software_through_seek_resize_and_kit_change(self):
+    def _gl_preview(self):
         try:
             from chart_preview.opengl import GLHighway, GL
         except (ImportError, OSError) as error:
@@ -238,7 +283,7 @@ class PreviewWidgetTests(unittest.TestCase):
         self.assertTrue(view.makeCurrent())
         GL.glPixelStorei(GL.GL_PACK_ALIGNMENT, 1)
 
-        def compare(position):
+        def read_frame(position):
             # Read back the unswapped buffer only here, never during playback.
             view.position = position
             view.redraw()
@@ -246,17 +291,50 @@ class PreviewWidgetTests(unittest.TestCase):
             x = (view.winfo_width() - w) // 2
             y = (view.winfo_height() - h) // 2
             pixels = GL.glReadPixels(x, y, w, h, GL.GL_RGB, GL.GL_UNSIGNED_BYTE)
-            actual = Image.frombytes("RGB", (w, h), pixels).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+            return Image.frombytes("RGB", (w, h), pixels).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+        self.addCleanup(self.assertFalse, errors)
+        return view, read_frame
+
+    def test_gl_notes_grow_from_center_only_during_spawn(self):
+        view, read_frame = self._gl_preview()
+        from chart_preview.opengl import SPAWN_DURATION
+
+        for piece, channel in ((KIT[1], 2), (KIT[2], 0), (KIT[0], 1)):
+            data = chart()
+            data["events"] = [{"name": piece["name"], "time": LOOKAHEAD}]
+            road = view.road = Highway(Timeline(data), 640, 360)
+
+            def bounds(frame):
+                top = frame.crop((0, 0, frame.width, frame.height // 4))
+                return top.getchannel(channel).point(lambda p: 255 if p > 120 else 0).getbbox()
+
+            self.assertIsNone(bounds(read_frame(0)))
+            self.assertIsNotNone(bounds(road.frame(0)))
+            for fraction in (.5, 1):
+                time = SPAWN_DURATION * fraction
+                left, top, right, bottom = bounds(read_frame(time))
+                x0, y0, x1, y1 = bounds(road.frame(time))
+                self.assertAlmostEqual((left + right) / 2, road.center, delta=1)
+                self.assertAlmostEqual(right - left, (x1 - x0) * fraction, delta=2)
+                self.assertAlmostEqual(bottom - top, (y1 - y0) * fraction, delta=2)
+
+    def test_gl_matches_software_through_seek_resize_and_kit_change(self):
+        view, read_frame = self._gl_preview()
+
+        def compare(position):
+            actual = read_frame(position)
             diff = ImageChops.difference(actual, view.road.frame(position))
             # Allow subpixel positioning and different hardware texture filters.
             self.assertLess(max(ImageStat.Stat(diff).mean), 2)
-            return pixels
+            return actual.tobytes()
 
         data = chart()
         view.road = Highway(Timeline(data), 640, 360)
-        original = compare(.8)
+        # All notes have finished their OpenGL-only spawn animation.
+        original = compare(.95)
         compare(2)
-        self.assertEqual(compare(.8), original)
+        self.assertEqual(compare(.95), original)
         self.root.geometry("512x280")
         self.root.update()
         view.road = Highway(Timeline(data), 512, 280)
@@ -265,7 +343,17 @@ class PreviewWidgetTests(unittest.TestCase):
         view.road = Highway(Timeline(data), 512, 280)
         self.assertEqual(view.road.timeline.lanes, [])
         compare(.5)
-        self.assertFalse(errors)
+
+    def test_gl_kick_matches_software_across_both_sloped_edges(self):
+        self.root.geometry("1100x540")
+        view, read_frame = self._gl_preview()
+        road = view.road = wide_kick_road()
+        y, unit = road.project(.37)
+        diff = ImageChops.difference(read_frame(0), road.frame(0))
+        for side in (-1, 1):
+            x = round(road.center + side * unit * road.count / 2)
+            edge = diff.crop((x - 5, round(y) - 10, x + 5, round(y) + 10))
+            self.assertLess(max(ImageStat.Stat(edge).mean), 2)
 
 
 class PlaybackVolumeTests(unittest.TestCase):
