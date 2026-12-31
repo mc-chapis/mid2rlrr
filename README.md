@@ -2,7 +2,8 @@
 
 MIDI to [Paradiddle](https://paradiddleapp.com/) chart format converter
 
-<img width="694" height="386" alt="preview" src="https://github.com/user-attachments/assets/e8bd1365-8db0-455c-977a-fc6733003d71" />
+<img width="694" height="386" alt="preview" src="https://github.com/user-attachments/assets/d18d2cac-f0c2-407c-869d-788d84223913" />
+
 
 This tool is meant for DAW users, allowing them to quickly generate song folders and update existing charts, using the workflow they're already used to as the basis for charting.
 
