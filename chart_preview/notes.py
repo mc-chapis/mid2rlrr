@@ -9,6 +9,7 @@ from PIL import Image, ImageColor, ImageFilter
 # Front wall height relative to a 34-texel top face. Larger values trade
 # some of the top face for more wall without changing the sprite size.
 PAD_WALL = 11
+SHADOW_COLOR = (33, 29, 38)
 
 
 def pad_stretch(strength):
@@ -164,16 +165,14 @@ def _surface(cymbal, strength):
             shades.append(max(0, min(255, round(level))))
             mask.append(alpha)
     alpha = Image.frombytes("L", size, bytes(mask))
-    # A short, offset shadow grounds the face without darkening the far edge
-    # of the next note when two hits overlap.
-    shadow = Image.new("RGBA", size, "#211d26")
+    # Keep the shadow separate so it can be drawn behind every note face.
     intensity = 10
     blur = 5
     max_opacity = 224
     footprint = Image.new("L", size)
     footprint.paste(alpha, (0, 4))
     footprint = footprint.filter(ImageFilter.GaussianBlur(blur))
-    shadow.putalpha(footprint.point(lambda p: min(max_opacity, max(0, p - 5) * intensity)))
+    shadow = footprint.point(lambda p: min(max_opacity, max(0, p - 5) * intensity))
     return Image.frombytes("L", size, bytes(shades)), alpha, shadow
 
 
@@ -193,7 +192,7 @@ def note_texture(drum_class, strength):
     if drum_class == "BP_Kick_C":
         return _kick_face()
     cymbal, palette = style(drum_class)
-    light, alpha, shadow = _surface(cymbal, strength)
+    light, alpha, _ = _surface(cymbal, strength)
     pad, face, rim = map(ImageColor.getrgb, palette)
     stops = [(8, 7, 13), pad, face, rim, tuple((v + 510) // 3 for v in rim)]
     # Piecewise color ramp, with the saturated pad color around the sides.
@@ -206,12 +205,35 @@ def note_texture(drum_class, strength):
     colored.putpalette(lut)
     body = colored.convert("RGBA")
     body.putalpha(alpha)
-    return Image.alpha_composite(shadow, body)
+    return body
+
+
+def shadow_mask(cymbal, strength):
+    return _surface(cymbal, strength)[2]
+
+
+@lru_cache(maxsize=512)
+def shadow_sprite(cymbal, strength, width, height, shear):
+    # The mask is already blurred. Scale and shear it in one bilinear sample.
+    mask = shadow_mask(cymbal, strength)
+    sx, sy = mask.width / width, mask.height / height
+    return mask.transform(
+        (width, height), Image.Transform.AFFINE,
+        (sx, -sx * shear / height, sx * shear / 2, 0, sy, 0), Image.Resampling.BILINEAR
+    )
+
+
+@lru_cache(maxsize=128)
+def _premultiplied(drum_class, strength):
+    # Both filters work in premultiplied alpha. Convert only once per texture.
+    return note_texture(drum_class, strength).convert("RGBa")
 
 
 @lru_cache(maxsize=512)
 def sprite(drum_class, strength, width, height, shear):
-    texture = note_texture(drum_class, strength)
+    if drum_class == "BP_Kick_C":
+        return note_texture(drum_class, strength).resize((width, height), Image.Resampling.BILINEAR)
+    texture = _premultiplied(drum_class, strength)
     if abs(shear) >= 1:
         # Follow the perspective of each lane while keeping the strike line horizontal.
         shift = shear * texture.width / width
@@ -220,5 +242,4 @@ def sprite(drum_class, strength, width, height, shear):
             (1, -shift / texture.height, shift / 2, 0, 1, 0),
             Image.Resampling.BILINEAR
         )
-    filtering = Image.Resampling.BILINEAR if drum_class == "BP_Kick_C" else Image.Resampling.LANCZOS
-    return texture.resize((width, height), filtering)
+    return texture.resize((width, height), Image.Resampling.LANCZOS).convert("RGBA")

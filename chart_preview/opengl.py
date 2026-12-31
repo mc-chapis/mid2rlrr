@@ -8,10 +8,10 @@ from math import atan2, cos, exp, hypot, sin, tau
 from OpenGL import GL
 from OpenGL.GL.shaders import compileProgram, compileShader
 from OpenGL.Tk import GLFrame
-from PIL import ImageColor
+from PIL import Image, ImageColor
 
 from .highway import BACKGROUND
-from .notes import note_texture, pad_stretch, style
+from .notes import SHADOW_COLOR, note_texture, pad_stretch, shadow_mask, style
 
 
 SPAWN_DURATION = .1  # seconds of chart time, including after a seek
@@ -40,7 +40,8 @@ def _shine_map(width, height):
 
 # Each instance is a centered rectangle and four material parameters.
 # Layer -2 is a solid bar, -1 samples the road, 0 holds the shared shine map.
-# For notes, y is lane shear, z is texture height and w is zero for cymbals,
+# For notes, y is lane shear, z is texture height (negative for unlit shadows)
+# and w is zero for cymbals,
 # negative vertical stretch for pads or the positive edge slope for kicks.
 _VERTEX = """
 #version 330 core
@@ -110,10 +111,12 @@ void main() {
         vec3 coord = vec3(0.5 + uv.x / width, 0.5 * params.z, params.x);
         // The gradient occupies one row. Mipmaps would mix in transparent padding.
         color = textureLod(notes, coord, 0.0) * alpha;
+    } else if (params.z < 0.0) {
+        color = texture(notes, vec3(uv.x, uv.y * -params.z, params.x));
     } else {
         color = texture(notes, vec3(uv.x, uv.y * params.z, params.x));
         float light = texture(notes, vec3(shineUV, 0.0)).r;
-        // The shadow underneath each note is matte, even inside a ghost ring.
+        // Keep the darkest parts of the bevel matte.
         float peak = max(color.r, max(color.g, color.b));
         light *= clamp(6.0 * (peak - 0.15 * color.a), 0.0, 1.0);
         // Keep highlights inside the premultiplied silhouette, including hollow ghosts.
@@ -201,17 +204,30 @@ class GLHighway(GLFrame):
             textures["BP_Kick_C", 0] = note_texture("BP_Kick_C", 0)
             width = max(t.width for t in textures.values())
             height = max(t.height for t in textures.values())
-            layers = 1 + len(textures)
-            pixels = bytearray(width * height * 4 * layers)
-            pixels[:width * height * 4] = _shine_map(width, height)
+            images = list(textures.values())
+            shadows = {}
             self.layers.clear()
             for i, (key, image) in enumerate(textures.items(), start=1):
+                drum, strength = key
+                cymbal, _ = style(drum)
+                shape = 0 if cymbal else -pad_stretch(strength)
+                shadow = None
+                if drum != "BP_Kick_C":
+                    if (cymbal, strength) not in shadows:
+                        shade = Image.new("RGBA", image.size, SHADOW_COLOR)
+                        shade.putalpha(shadow_mask(cymbal, strength))
+                        images.append(shade)
+                        shadows[cymbal, strength] = len(images)
+                    shadow = shadows[cymbal, strength]
+                self.layers[key] = (i, image.height / height, shape, shadow)
+
+            layers = 1 + len(images)
+            pixels = bytearray(width * height * 4 * layers)
+            pixels[:width * height * 4] = _shine_map(width, height)
+            for i, image in enumerate(images, start=1):
                 offset = i * width * height * 4
                 data = image.convert("RGBa").tobytes()
                 pixels[offset:offset + len(data)] = data
-                drum, strength = key
-                cymbal, _ = style(drum)
-                self.layers[key] = (i, image.height / height, 0 if cymbal else -pad_stretch(strength))
             GL.glActiveTexture(GL.GL_TEXTURE1)
             GL.glTexImage3D(GL.GL_TEXTURE_2D_ARRAY, 0, GL.GL_RGBA8, width, height,
                             layers, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(pixels))
@@ -229,6 +245,7 @@ class GLHighway(GLFrame):
         angle = tau * self.position / SHINE_PERIOD
         GL.glUniform2f(self.rotation_uniform, cos(angle), sin(angle))
         self.quads = array("f", (w / 2, h / 2, w, h, -1, 0, 0, 0))
+        self.faces = array("f")
         self.road.paint(self.position, self, spawn_duration=SPAWN_DURATION)
         # Only send instance data during playback. No frame readback through Tk.
         data = self.quads.tobytes()
@@ -243,9 +260,13 @@ class GLHighway(GLFrame):
         self.quads.extend((self.road.center, top + strip.height / 2, *strip.size, -1, 0, 0, 0))
 
     def kick(self, y, half_width, height, slope):
-        layer, scale, _ = self.layers["BP_Kick_C", 0]
+        layer, scale, _, _ = self.layers["BP_Kick_C", 0]
         self.quads.extend((self.road.center, y, 2 * half_width, height, layer, 0, scale, slope))
 
     def note(self, x, y, width, height, slope, drum, strength):
-        layer, scale, shape = self.layers[drum, strength]
-        self.quads.extend((x, y, width, height, layer, slope, scale, shape))
+        layer, scale, shape, shadow = self.layers[drum, strength]
+        self.quads.extend((x, y, width, height, shadow, slope, -scale, 0))
+        self.faces.extend((x, y, width, height, layer, slope, scale, shape))
+
+    def finish_notes(self):
+        self.quads.extend(self.faces)

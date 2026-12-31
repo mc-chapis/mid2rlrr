@@ -49,6 +49,18 @@ def wide_kick_road():
     return Highway(Timeline({"instruments": kit + [KIT[1]], "events": events}), 1100, 540)
 
 
+def check_shadow_order(test, render):
+    # The near snare's shadow reaches the far hit, but its face stops short.
+    def sample(*times):
+        events = [{"time": .39, "name": KIT[1]["name"]}]
+        events.extend({"time": t, "name": KIT[2]["name"]} for t in (0, *times))
+        road = Highway(Timeline({"instruments": KIT, "events": events}), 640, 360)
+        return render(road).getpixel((int(road.center), int(road.project(.39)[0])))
+
+    test.assertLess(sample(.36)[2], sample()[2])  # Shadow darkens the kick.
+    test.assertEqual(sample(.36, .39), sample(.39))  # It cannot darken the far snare.
+
+
 class TimelineTests(unittest.TestCase):
     def test_duplicate_pieces_ghost_regular_accent_and_kick(self):
         data = chart()
@@ -112,6 +124,9 @@ class TimelineTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
+    def test_software_shadow_order(self):
+        check_shadow_order(self, lambda road: road.frame(0))
+
     def test_strike_pads_shade_toward_the_sides(self):
         road = Highway(Timeline(chart()), 800, 600)
         for offset, edge, channel in ((-1, .22, 1), (0, .42, 0)):
@@ -129,7 +144,9 @@ class RenderTests(unittest.TestCase):
             back = Image.new("RGBA", note.size)
             back.paste(note, (0, -30))
             pair = Image.alpha_composite(back, note)
-            x, y = 25, 12
+            # Locate the translucent bevel even when the pad radius changes.
+            x = 25
+            y = next(row for row in range(note.height) if note.getpixel((x, row))[3])
             self.assertLess(note.getpixel((x, y))[3], 128)
             self.assertGreater(pair.getpixel((x, y))[1], 50)
 
@@ -353,6 +370,15 @@ class PreviewWidgetTests(unittest.TestCase):
 
         self.addCleanup(self.assertFalse, errors)
         return view, read_frame
+
+    def test_gl_shadow_order(self):
+        view, read_frame = self._gl_preview()
+
+        def render(road):
+            view.road = road
+            return read_frame(0)
+
+        check_shadow_order(self, render)
 
     def test_gl_notes_grow_from_center_only_during_spawn(self):
         view, read_frame = self._gl_preview()

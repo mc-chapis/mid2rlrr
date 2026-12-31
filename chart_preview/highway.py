@@ -4,7 +4,7 @@ from math import ceil, floor
 
 from PIL import Image, ImageDraw
 
-from .notes import sprite, strike_pad, style
+from .notes import SHADOW_COLOR, shadow_sprite, sprite, strike_pad, style
 
 
 BACKGROUND = "#14072c"
@@ -105,7 +105,8 @@ class Highway:
             else:
                 painter.bar(y, unit * self.count, max(.6, thickness * .022), (84, 84, 84))
         painter.strike_strip()
-        # Draw kicks behind the lane notes, far to near within each group.
+        # Draw kicks first. Both painters draw shadows as they receive notes
+        # and defer the faces so no shadow ever covers another note.
         hits = reversed(self.timeline.visible(now, end))
         for hit in sorted(hits, key=lambda hit: hit.lane is not None):
             y, unit = self.project(hit.time - now)
@@ -122,6 +123,7 @@ class Highway:
             width = unit * scale * (.91 if cymbal else 1.04)
             height = depth * scale * (.68 if cymbal else .46)
             painter.note(x, y, width, height, offset * self.slope, drum, hit.strength)
+        painter.finish_notes()
 
 
 class _PillowFrame:
@@ -129,6 +131,7 @@ class _PillowFrame:
         self.road = road
         self.image = road.base.copy()
         self.draw = ImageDraw.Draw(self.image, "RGBA")
+        self.faces = []
 
     def bar(self, y, width, thickness, color):
         center = self.road.center
@@ -158,6 +161,13 @@ class _PillowFrame:
             self.image.paste(face, (left, row), mask)
 
     def note(self, x, y, width, height, slope, drum, strength):
-        width, height = round(width), round(height)
-        note = sprite(drum, strength, max(1, width), max(1, height), round(slope * height))
-        self.image.paste(note, (round(x - width / 2), round(y - height / 2)), note)
+        width, height = max(1, round(width)), max(1, round(height))
+        shear = round(slope * height)
+        left, top = round(x - width / 2), round(y - height / 2)
+        mask = shadow_sprite(style(drum)[0], strength, width, height, shear)
+        self.image.paste(SHADOW_COLOR, (left, top, left + width, top + height), mask)
+        self.faces.append((sprite(drum, strength, width, height, shear), (left, top)))
+
+    def finish_notes(self):
+        for face, pos in self.faces:
+            self.image.paste(face, pos, face)
