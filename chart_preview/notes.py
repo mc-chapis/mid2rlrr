@@ -167,10 +167,13 @@ def _surface(cymbal, strength):
     # A short, offset shadow grounds the face without darkening the far edge
     # of the next note when two hits overlap.
     shadow = Image.new("RGBA", size, "#211d26")
+    intensity = 10
+    blur = 5
+    max_opacity = 224
     footprint = Image.new("L", size)
     footprint.paste(alpha, (0, 4))
-    footprint = footprint.filter(ImageFilter.GaussianBlur(3 if cymbal else 2))
-    shadow.putalpha(footprint.point(lambda p: min(165, max(0, p - 5) * 3)))
+    footprint = footprint.filter(ImageFilter.GaussianBlur(blur))
+    shadow.putalpha(footprint.point(lambda p: min(max_opacity, max(0, p - 5) * intensity)))
     return Image.frombytes("L", size, bytes(shades)), alpha, shadow
 
 
