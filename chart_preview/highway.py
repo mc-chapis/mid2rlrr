@@ -1,6 +1,6 @@
 """Shared highway layout, draw order and software rendering fallback."""
 
-from math import ceil, floor
+from math import ceil, floor, hypot
 
 from PIL import Image, ImageDraw
 
@@ -23,6 +23,7 @@ class Highway:
         # Keep the camera level and the lane pitch constant as kit size changes.
         self.count = max(1, len(timeline.lanes))
         self.slope = LANE_WIDTH * (1 - FAR_SCALE) / STRIKE
+        self.edge_slope = self.slope * self.count / 2
         # Fit the widest edge of the strike strip, including both end caps.
         span = (self.count + 2 * EXTENSION) * (1 + STRIKE_DEPTH * self.slope) + .1
         height = min(height * .94, width * .98 / (LANE_WIDTH * span))
@@ -52,6 +53,10 @@ class Highway:
             value = round(40 - t * 24)
             half = (far + (near - far) * t) * self.count / 2
             draw.line((cx - half, y, cx + half, y), fill=(value,) * 3)
+        line_width = max(1, round(.023 * unit))
+        # The lane boundaries run through the centers of the strokes. Measure
+        # the inner half of the slanted outer stroke along a horizontal row.
+        self.kick_inset = line_width * hypot(1, self.edge_slope) / (2 * aa)
         for lane in range(self.count + 1):
             offset = lane - self.count / 2
             x0, x1 = cx + offset * far, cx + offset * near
@@ -61,7 +66,7 @@ class Highway:
                 b = (step + 1) / 50 if step < 10 else 1
                 color = (40 + step * 5,) * 3
                 draw.line((x0 + (x1 - x0) * a, h * aa * a, x0 + (x1 - x0) * b, h * aa * b),
-                          fill=color, width=max(1, round(.023 * unit)))
+                          fill=color, width=line_width)
         y = self.strike * aa
         depth = unit * STRIKE_DEPTH
         for extra, color in ((EXTENSION, "#2e3696"), (.46, "#211d26")):
@@ -113,8 +118,9 @@ class Highway:
             depth = unit * unit / self.unit
             scale = min(1, (end - hit.time) / spawn_duration) if spawn_duration else 1
             if hit.lane is None:
-                half_lanes = self.count * scale / 2
-                painter.kick(y, unit * half_lanes, .18 * depth * scale, self.slope * half_lanes)
+                half_width = unit * self.count / 2 - self.kick_inset
+                if half_width > 0:
+                    painter.kick(y, half_width * scale, .18 * depth * scale, self.edge_slope * scale)
                 continue
             offset = hit.lane + .5 - self.count / 2
             x = self.center + offset * unit

@@ -42,11 +42,11 @@ def chart():
     }
 
 
-def wide_kick_road():
+def wide_kick_road(width=1100, height=540):
     kit = [{"name": str(i), "class": "BP_Snare_C"} for i in range(12)]
     events = [{"name": piece["name"], "time": 0} for piece in kit]
     events.append({"name": KIT[1]["name"], "time": .37})
-    return Highway(Timeline({"instruments": kit + [KIT[1]], "events": events}), 1100, 540)
+    return Highway(Timeline({"instruments": kit + [KIT[1]], "events": events}), width, height)
 
 
 def check_shadow_order(test, render):
@@ -284,16 +284,21 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(frames[1], frames[2])
 
     def test_kick_tracks_lane_edges_and_has_no_dark_backing(self):
-        road = wide_kick_road()
+        road = wide_kick_road(1920, 1080)
         frame = road.frame(0)
         y, unit = road.project(.37)
         depth = unit * unit / road.unit
         for direction in (-1, 1):
             row = round(y + direction * .07 * depth)
             pitch = unit + (row + .5 - y) * road.slope
-            blue = [x for x in range(frame.width) if frame.getpixel((x, row))[2] > 95]
-            self.assertAlmostEqual(min(blue), road.center - pitch * 6, delta=1)
-            self.assertAlmostEqual(max(blue) + 1, road.center + pitch * 6, delta=1)
+            for side in (-1, 1):
+                edge = road.center + side * pitch * road.count / 2
+                # The gray border stays intact, with blue immediately inside it.
+                point = (math.floor(edge), row)
+                self.assertEqual(frame.getpixel(point), road.base.getpixel(point))
+                inside = math.floor(edge - side * (road.kick_inset + 1))
+                r, g, b = frame.getpixel((inside, row))
+                self.assertGreater(b - r, 50)
             # Outside the face, the original lane should be untouched.
             outside = math.floor(y - .09 * depth) - 1 if direction < 0 else math.ceil(y + .09 * depth)
             point = (round(road.center + .5 * unit), outside)
